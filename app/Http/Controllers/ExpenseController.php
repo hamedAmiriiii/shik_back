@@ -776,6 +776,14 @@ class ExpenseController extends Controller
             return ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0));
         });
 
+        $itemsTotal = count($items);
+        $itemsLimit = $request->has('items_limit') ? (int) $request->input('items_limit') : 20;
+        $itemsOffset = max(0, (int) $request->input('items_offset', 0));
+        if ($itemsLimit > 0) {
+            $itemsLimit = min($itemsLimit, 100);
+            $items = array_slice($items, $itemsOffset, $itemsLimit);
+        }
+
         $tree = [];
         foreach ($accounts->filter(fn (AccountingAccount $row) => $row->parent_id === null) as $root) {
             if (! $this->isExpenseCategoryRoot($root)) {
@@ -818,6 +826,7 @@ class ExpenseController extends Controller
             'total_amount' => (float) $totalAmount,
             'total_count' => (int) $totalCount,
             'items' => $items,
+            'items_total' => $itemsTotal,
             'selected_account' => $selectedAccount,
             'meta' => [
                 'atelier_id' => $atelierId,
