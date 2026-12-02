@@ -41,12 +41,14 @@ class AccountingPostingMapRegistry
             self::row('debt_payment.ar', 'collections', 'وصول و اقساط', 'بستن طلب پرداخت بدهی', $c::CODE_AR, ''),
 
             // فاکتور خرید
-            self::row('invoice.inv_raw', 'purchase', 'فاکتور خرید', 'مواد اولیه خرید', $c::CODE_INV_RAW, 'سهم لات‌های مواد در فاکتور'),
-            self::row('invoice.inv_catalog', 'purchase', 'فاکتور خرید', 'کالای خریداری‌شده', $c::CODE_INV_CATALOG, 'باقی مبلغ فاکتور به موجودی کاتالوگ'),
+            self::row('invoice.item.capital', 'purchase', 'فاکتور خرید', 'قلم سرمایه', $c::CODE_CAPEX, 'فاکتور کلی و قلم‌هایی که قبلاً معمولی بودند'),
+            self::row('invoice.item.expense', 'purchase', 'فاکتور خرید', 'قلم هزینه', $c::CODE_EXPENSE, 'قلم هزینهٔ فاکتور خرید'),
+            self::row('invoice.item.product', 'purchase', 'فاکتور خرید', 'قلم کالای فروش', $c::CODE_INV_CATALOG, 'موجودی کالای فروش'),
+            self::row('invoice.item.consumable', 'purchase', 'فاکتور خرید', 'قلم مواد مصرفی', $c::CODE_INV_CONSUMABLE, 'موجودی مواد مصرفی'),
+            self::row('invoice.item.raw', 'purchase', 'فاکتور خرید', 'قلم کالای اولیه', $c::CODE_INV_RAW, 'موجودی مواد اولیه'),
             self::row('invoice.ap', 'purchase', 'فاکتور خرید', 'بدهی به تأمین‌کننده', $c::CODE_AP, 'نسیه / مانده فاکتور خرید'),
             self::row('invoice.cheque_payable', 'purchase', 'فاکتور خرید', 'چک صادره خرید', $c::CODE_CHEQUE_PAYABLE, 'پرداخت فاکتور با چک'),
-            self::row('invoice_vat.vat_input', 'purchase', 'فاکتور خرید', 'ارزش افزوده خرید (فاکتور)', $c::CODE_VAT_INPUT, 'سند جدا VAT فاکتور'),
-            self::row('invoice_vat.credit_inventory', 'purchase', 'فاکتور خرید', 'جداسازی VAT از موجودی', $c::CODE_INV_CATALOG, 'بستانکار موجودی در سند VAT'),
+            self::row('invoice_vat.vat_input', 'purchase', 'فاکتور خرید', 'ارزش افزوده خرید (فاکتور)', $c::CODE_VAT_INPUT, 'سند جدا VAT فاکتور؛ بستانکار همان حساب هر نوع قلم است'),
             self::row('document_payment.ap', 'purchase', 'فاکتور خرید', 'تسویه نسیه تأمین‌کننده', $c::CODE_AP, 'پرداخت بعدی بدهی فاکتور/هزینه'),
 
             // هزینه

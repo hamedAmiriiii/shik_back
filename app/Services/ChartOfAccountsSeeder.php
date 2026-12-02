@@ -44,6 +44,8 @@ class ChartOfAccountsSeeder
 
     public const CODE_INV_FINISHED = '11303';
 
+    public const CODE_INV_CONSUMABLE = '11304';
+
     public const CODE_REVENUE = '411';
 
     public const CODE_DISCOUNT = '412';
@@ -99,6 +101,7 @@ class ChartOfAccountsSeeder
             ['code' => '11301', 'parent' => '113', 'name' => 'کالای کاتالوگ', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11302', 'parent' => '113', 'name' => 'مواد اولیه', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11303', 'parent' => '113', 'name' => 'کالای ساخته‌شده', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
+            ['code' => '11304', 'parent' => '113', 'name' => 'مواد مصرفی', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '114', 'parent' => '11', 'name' => 'اسناد دریافتنی (چک)', 'level' => $m, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11401', 'parent' => '114', 'name' => 'چک‌های دریافتنی', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '115', 'parent' => '11', 'name' => 'مالیات دریافتنی', 'level' => $m, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],

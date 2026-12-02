@@ -8,6 +8,7 @@ use App\Models\DocumentPayment;
 use App\Models\EmployeePayrollPayment;
 use App\Models\Expense;
 use App\Models\Invoice;
+use App\Models\InvoiceItem;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -136,24 +137,17 @@ class AccountingDocumentPoster
 
         try {
             $lines = [];
-            // موجودی به مبلغ قابل‌پرداخت (پایه + ارزش افزوده − تخفیف) بدهکار می‌شود.
-            // سند VAT جداگانه مالیات را از موجودی به ۱۱۵۰۱ منتقل می‌کند.
-            $raw = round(min(self::lotCost($invoice), $payable), 2);
-            $catalog = round(max(0, $payable - $raw), 2);
-            AccountingLedger::push(
-                $lines,
-                AccountingLedger::mapped($atelierId, 'invoice.inv_raw'),
-                $raw,
-                0,
-                'مواد اولیه'
-            );
-            AccountingLedger::push(
-                $lines,
-                AccountingLedger::mapped($atelierId, 'invoice.inv_catalog'),
-                $catalog,
-                0,
-                'خرید کالا'
-            );
+            // هر نوع قلم به حساب وصل‌شده در درخت بدهکار می‌شود (مبلغ قابل‌پرداخت همان نوع).
+            // سند VAT جداگانه مالیات را از همان حساب‌ها به ۱۱۵۰۱ منتقل می‌کند.
+            foreach (self::scaledKindAmounts($invoice, $payable, false) as $kind => $amount) {
+                AccountingLedger::push(
+                    $lines,
+                    self::invoiceItemAccountId($atelierId, $kind),
+                    $amount,
+                    0,
+                    InvoiceItem::postingLabel($kind)
+                );
+            }
             self::appendPaymentCredits($lines, $atelierId, $invoice, $payable);
 
             if (count($lines) < 2) {
@@ -272,10 +266,30 @@ class AccountingDocumentPoster
         }
 
         try {
-            $creditAccountId = $document instanceof Invoice
-                ? AccountingLedger::mapped($atelierId, 'invoice_vat.credit_inventory')
-                : self::expenseDebitAccountId($document, null);
             $vatEventKey = $document instanceof Invoice ? 'invoice_vat.vat_input' : 'expense_vat.vat_input';
+            $lines = [[
+                'account_id' => AccountingLedger::mapped($atelierId, $vatEventKey),
+                'debit' => $vat,
+                'credit' => 0,
+                'description' => 'ارزش افزوده خرید',
+            ]];
+            if ($document instanceof Invoice) {
+                foreach (self::scaledKindAmounts($document, $vat, true) as $kind => $amount) {
+                    $lines[] = [
+                        'account_id' => self::invoiceItemAccountId($atelierId, $kind),
+                        'debit' => 0,
+                        'credit' => $amount,
+                        'description' => 'جداسازی ارزش افزوده از '.InvoiceItem::postingLabel($kind),
+                    ];
+                }
+            } else {
+                $lines[] = [
+                    'account_id' => self::expenseDebitAccountId($document, null),
+                    'debit' => 0,
+                    'credit' => $vat,
+                    'description' => 'جداسازی ارزش افزوده از هزینه',
+                ];
+            }
 
             AccountingVoucherService::post(
                 $atelierId,
@@ -283,20 +297,7 @@ class AccountingDocumentPoster
                 'ارزش افزوده '.($document instanceof Invoice ? 'فاکتور' : 'هزینه').' #'.$document->id,
                 $sourceType,
                 $sourceId,
-                [
-                    [
-                        'account_id' => AccountingLedger::mapped($atelierId, $vatEventKey),
-                        'debit' => $vat,
-                        'credit' => 0,
-                        'description' => 'ارزش افزوده خرید',
-                    ],
-                    [
-                        'account_id' => $creditAccountId,
-                        'debit' => 0,
-                        'credit' => $vat,
-                        'description' => 'جداسازی ارزش افزوده از '.($document instanceof Invoice ? 'موجودی' : 'هزینه'),
-                    ],
-                ]
+                $lines
             );
         } catch (RuntimeException $e) {
             Log::error('سند ارزش افزوده ثبت نشد', [
@@ -347,18 +348,90 @@ class AccountingDocumentPoster
         }
     }
 
-    protected static function lotCost(Invoice $invoice): float
+    /**
+     * سهم هر نوع قلم از مبلغ هدف. فاکتور بدون قلم یکجا سرمایه است.
+     *
+     * @return array<string, float>
+     */
+    protected static function scaledKindAmounts(Invoice $invoice, float $target, bool $vatOnly): array
     {
-        if (! Schema::hasColumn('raw_material_lots', 'invoice_id')) {
-            return 0.0;
+        $target = round(max(0, $target), 2);
+        if ($target < 0.01) {
+            return [];
         }
 
-        $total = 0.0;
-        foreach ($invoice->rawMaterialLots as $lot) {
-            $total += round((float) $lot->quantity_kg * (float) $lot->price_per_kg, 2);
+        $invoice->loadMissing('items');
+        $invoiceTarget = Schema::hasColumn('invoices', 'stock_target')
+            ? (string) ($invoice->stock_target ?? '')
+            : '';
+        $amounts = [];
+        if ($invoice->items->isEmpty()) {
+            $amounts[InvoiceItem::STOCK_CAPITAL] = $target;
+
+            return $amounts;
         }
 
-        return round(min($total, (float) $invoice->amount), 2);
+        foreach ($invoice->items as $item) {
+            $kind = $item->postingKind($invoiceTarget !== '' ? $invoiceTarget : null);
+            $part = $vatOnly
+                ? round((float) ($item->vat_amount ?? 0), 2)
+                : round(max(0, (float) $item->total + (float) ($item->vat_amount ?? 0) - (float) ($item->discount_amount ?? 0)), 2);
+            if ($part < 0.01) {
+                continue;
+            }
+            $amounts[$kind] = round(($amounts[$kind] ?? 0) + $part, 2);
+        }
+
+        if ($amounts === []) {
+            $amounts[InvoiceItem::STOCK_CAPITAL] = $target;
+
+            return $amounts;
+        }
+
+        $sum = round(array_sum($amounts), 2);
+        if ($sum < 0.01) {
+            return [InvoiceItem::STOCK_CAPITAL => $target];
+        }
+        if (abs($sum - $target) <= 0.001) {
+            return $amounts;
+        }
+
+        $scaled = [];
+        $allocated = 0.0;
+        $keys = array_keys($amounts);
+        $last = $keys[count($keys) - 1];
+        foreach ($amounts as $kind => $part) {
+            if ($kind === $last) {
+                $scaled[$kind] = round($target - $allocated, 2);
+                break;
+            }
+            $share = round($target * ($part / $sum), 2);
+            $scaled[$kind] = $share;
+            $allocated = round($allocated + $share, 2);
+        }
+
+        return array_filter($scaled, static fn (float $amount) => $amount >= 0.01);
+    }
+
+    protected static function invoiceItemAccountId(int $atelierId, string $kind): int
+    {
+        if (! in_array($kind, InvoiceItem::postingTargets(), true)) {
+            $kind = InvoiceItem::STOCK_CAPITAL;
+        }
+        $event = InvoiceItem::postingEventKey($kind);
+        if (AccountingPostingMapService::overrideAccountId($atelierId, $event)) {
+            return AccountingLedger::mapped($atelierId, $event);
+        }
+        $legacy = match ($kind) {
+            InvoiceItem::STOCK_RAW => 'invoice.inv_raw',
+            InvoiceItem::STOCK_PRODUCT => 'invoice.inv_catalog',
+            default => null,
+        };
+        if ($legacy && AccountingPostingMapService::overrideAccountId($atelierId, $legacy)) {
+            return AccountingLedger::mapped($atelierId, $legacy);
+        }
+
+        return AccountingLedger::mapped($atelierId, $event);
     }
 
     /**

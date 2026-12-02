@@ -861,7 +861,7 @@ class InvoiceController extends Controller
 
             $stockTargetSet = array_key_exists('stock_target', $item) || array_key_exists('stock_kind', $item);
             $stockTarget = strtolower(trim((string) ($item['stock_target'] ?? $item['stock_kind'] ?? '')));
-            if (! in_array($stockTarget, InvoiceItem::stockTargets(), true)) {
+            if (! in_array($stockTarget, InvoiceItem::postingTargets(), true)) {
                 $stockTarget = '';
             }
 
@@ -1094,7 +1094,10 @@ class InvoiceController extends Controller
 
         if (Schema::hasColumn('invoices', 'stock_target')) {
             $currentKinds = $this->collectStockKindsFromRows($itemRows, $fallbackTarget, $anyExplicit);
-            $unique = array_keys($currentKinds);
+            $unique = array_values(array_filter(
+                array_keys($currentKinds),
+                static fn (string $kind) => in_array($kind, InvoiceItem::stockTargets(), true)
+            ));
             $invoice->update([
                 'stock_target' => count($unique) === 1 ? $unique[0] : null,
             ]);

@@ -29,7 +29,15 @@ class InvoiceItem extends Model
 
     public const STOCK_RAW = 'raw';
 
+    /** فاکتور معمولی سابق؛ به دارایی سرمایه‌ای می‌رود و وارد انبار نمی‌شود */
+    public const STOCK_CAPITAL = 'capital';
+
+    /** هزینهٔ جاری؛ وارد انبار نمی‌شود */
+    public const STOCK_EXPENSE = 'expense';
+
     /**
+     * انواعی که موجودی انبار را عوض می‌کنند.
+     *
      * @return list<string>
      */
     public static function stockTargets(): array
@@ -38,11 +46,30 @@ class InvoiceItem extends Model
     }
 
     /**
+     * انواع قابل ثبت روی قلم، شامل سرمایه و هزینه.
+     *
+     * @return list<string>
+     */
+    public static function postingTargets(): array
+    {
+        return [
+            self::STOCK_CAPITAL,
+            self::STOCK_EXPENSE,
+            self::STOCK_PRODUCT,
+            self::STOCK_CONSUMABLE,
+            self::STOCK_RAW,
+        ];
+    }
+
+    /**
      * نوع انبار این قلم؛ اگر روی قلم نباشد از نوع کل فاکتور (فاکتورهای قدیمی) ارث می‌برد.
      */
     public function resolvedStockTarget(?string $invoiceTarget = null): ?string
     {
         $own = is_string($this->stock_target) ? trim($this->stock_target) : '';
+        if ($own === 'normal') {
+            $own = self::STOCK_CAPITAL;
+        }
         if (in_array($own, self::stockTargets(), true)) {
             return $own;
         }
@@ -53,6 +80,40 @@ class InvoiceItem extends Model
         }
 
         return null;
+    }
+
+    /**
+     * نوع حسابداری قلم. قلم بدون نوع و فاکتور کلی = سرمایه.
+     */
+    public function postingKind(?string $invoiceTarget = null): string
+    {
+        $own = is_string($this->stock_target) ? trim($this->stock_target) : '';
+        if ($own === 'normal') {
+            $own = self::STOCK_CAPITAL;
+        }
+        if (in_array($own, self::postingTargets(), true)) {
+            return $own;
+        }
+
+        $inherited = $this->resolvedStockTarget($invoiceTarget);
+
+        return $inherited ?? self::STOCK_CAPITAL;
+    }
+
+    public static function postingEventKey(string $kind): string
+    {
+        return 'invoice.item.'.$kind;
+    }
+
+    public static function postingLabel(string $kind): string
+    {
+        return match ($kind) {
+            self::STOCK_EXPENSE => 'هزینه',
+            self::STOCK_PRODUCT => 'کالای فروش',
+            self::STOCK_CONSUMABLE => 'مواد مصرفی',
+            self::STOCK_RAW => 'کالای اولیه',
+            default => 'سرمایه',
+        };
     }
 
     protected $casts = [
