@@ -573,6 +573,69 @@ class ProductController extends Controller
     }
 
     /**
+     * کالاهای مانده: موجودی دارند و از تاریخ ثبتشان در سیستم مدت زیادی گذشته.
+     * قدیمی‌ترین‌ها اول.
+     */
+    public function stale(Request $request)
+    {
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+        $minDays = max(1, min((int) $request->input('min_days', 90), 3650));
+        $cutoff = now()->subDays($minDays);
+
+        $query = Product::query()
+            ->where('atelier_id', $atelierId)
+            ->where('quantity', '>', 0)
+            ->whereNotNull('created_at')
+            ->where('created_at', '<=', $cutoff);
+
+        $searchDataModel = null;
+        if ($request->has('searchFilterModel')) {
+            $searchDataModel = json_decode($request->input('searchFilterModel'));
+        } elseif ($request->filled('search')) {
+            $searchDataModel = $request->input('search');
+        }
+        if ($searchDataModel) {
+            $query->where(function ($q) use ($searchDataModel) {
+                if (is_object($searchDataModel)) {
+                    if (! empty($searchDataModel->name)) {
+                        $q->where('name', 'like', '%'.$searchDataModel->name.'%');
+                    }
+                    if (! empty($searchDataModel->barcode)) {
+                        $q->orWhere('barcode', 'like', '%'.$searchDataModel->barcode.'%');
+                    }
+                } elseif (is_string($searchDataModel) && trim($searchDataModel) !== '') {
+                    $q->where('name', 'like', '%'.$searchDataModel.'%')
+                        ->orWhere('barcode', 'like', '%'.$searchDataModel.'%');
+                }
+            });
+        }
+
+        $perPage = max(1, min((int) $request->input('per_page', 20), 100));
+        $paginator = $query
+            ->with(['images', 'categories', 'manufacturer'])
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->paginate($perPage);
+
+        $paginator->getCollection()->transform(function (Product $product) {
+            $product->item_type = 'product';
+            $product->product_id = $product->id;
+            $product->produced_good_id = null;
+            $created = $product->created_at;
+            $product->days_in_stock = $created ? (int) $created->diffInDays(now()) : 0;
+            $product->registered_at = $created
+                ? \Morilog\Jalali\Jalalian::fromCarbon($created)->format('Y/m/d')
+                : null;
+
+            return $this->appendProductPricingMeta($product);
+        });
+
+        $paginator->appends($request->only(['search', 'searchFilterModel', 'per_page', 'min_days']));
+
+        return response($paginator)->header('X-Stale-Min-Days', (string) $minDays);
+    }
+
+    /**
      * پایهٔ کوئری فروش برای پرفروش‌ها — فقط محصولات و خریدهای همان فروشگاه.
      */
     private function bestSellingSalesQuery(int $atelierId)

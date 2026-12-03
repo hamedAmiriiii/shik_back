@@ -255,6 +255,7 @@ Route::post('customer/login', [\App\Http\Controllers\CustomerRegisterController:
 // کاتالوگ عمومی (ویترین بدون پیشوند shop) — سبک؛ لیست کامل پشت auth است
 Route::get("product", [ProductController::class, 'index'])->middleware('throttle:60,1');
 Route::get("product/best-selling", [ProductController::class, 'bestSelling'])->middleware('throttle:60,1');
+Route::get("product/stale", [ProductController::class, 'stale'])->middleware('throttle:60,1');
 Route::get("product/{product}", [ProductController::class, 'show'])->middleware('throttle:60,1');
 
 Route::get("category", [CategoryController::class, 'index'])->middleware('throttle:60,1');
