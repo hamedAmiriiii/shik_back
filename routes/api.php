@@ -882,7 +882,8 @@ Route::middleware('auth:sanctum')->prefix('cart')->name('cart.')->group(function
     
     // Customer orders routes (only their own orders)
     Route::get('/my-orders', [\App\Http\Controllers\CartController::class, 'myOrders']);
-    Route::get('/my-orders/{cart}', [\App\Http\Controllers\CartController::class, 'showOrder']);
+    Route::get('/my-orders/{cartId}', [\App\Http\Controllers\CartController::class, 'showOrder'])
+        ->whereNumber('cartId');
 });
 
 // Customer Addresses routes - requires customer authentication

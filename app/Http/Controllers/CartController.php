@@ -583,27 +583,32 @@ class CartController extends Controller
     {
         $customer = $request->user();
         $atelierId = $this->customerShopAtelierId($customer);
+        $id = (int) $cartId;
+
+        if ($id <= 0) {
+            return response([
+                'error' => 'شناسه سفارش نامعتبر است',
+            ], 422);
+        }
 
         // پیدا کردن سفارش برای همین مشتری (برای جلوگیری از خطا در داده‌های قدیمی،
         // سفارش‌های بدون atelier_id هم فقط برای مالک قابل مشاهده هستند)
-        $cart = Cart::where('id', $cartId)
+        $cart = Cart::where('id', $id)
             ->where('customer_id', $customer->id)
             ->where('status', '!=', Cart::STATUS_PENDING)
             ->where(function ($q) use ($atelierId) {
                 $q->where('atelier_id', $atelierId)
                     ->orWhereNull('atelier_id');
             })
+            ->with(['items.product.images', 'items.product.categories'])
             ->first();
 
-        // بررسی اینکه سفارش وجود دارد
         if (!$cart) {
             return response([
-                'error' => 'سفارش یافت نشد'
+                'error' => 'سفارش یافت نشد',
             ], 404);
         }
 
-        $cart->load(['items.product.images', 'items.product.categories']);
-        
         return response($cart);
     }
 }

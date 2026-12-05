@@ -11,6 +11,8 @@ $brandOrigins = [
     'https://www.webino-plus.ir',
     'https://webinoplus.ir',
     'https://www.webinoplus.ir',
+    'https://shiikshoo.ir',
+    'https://www.shiikshoo.ir',
 ];
 
 $brandPatterns = [
@@ -18,6 +20,7 @@ $brandPatterns = [
     '#^https://([a-z0-9-]+\.)?webino-plus\.ir$#i',
     '#^https://([a-z0-9-]+\.)?webinooplus\.ir$#i',
     '#^https://([a-z0-9-]+\.)?omidtamir\.ir$#i',
+    '#^https://([a-z0-9-]+\.)?shiikshoo\.ir$#i',
     '#^http://localhost(:\d+)?$#i',
     '#^http://127\.0\.0\.1(:\d+)?$#i',
 ];
@@ -56,7 +59,7 @@ if ($rawOrigins !== null && trim((string) $rawOrigins) === '*') {
 
     $extraHosts = array_filter(array_map('trim', explode(',', (string) env(
         'CORS_EXTRA_ORIGINS',
-        'https://omidtamir.ir,https://www.omidtamir.ir'
+        'https://omidtamir.ir,https://www.omidtamir.ir,https://shiikshoo.ir,https://www.shiikshoo.ir'
     ))));
     $allowedOrigins = $mergeUnique($allowedOrigins, $extraHosts);
 

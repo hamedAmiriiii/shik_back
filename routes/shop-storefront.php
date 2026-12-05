@@ -112,7 +112,8 @@ Route::prefix('{shop}')
             Route::post('/complete-order', [CartController::class, 'completeOrder']);
             Route::delete('/', [CartController::class, 'destroy']);
             Route::get('/my-orders', [CartController::class, 'myOrders']);
-            Route::get('/my-orders/{cart}', [CartController::class, 'showOrder']);
+            Route::get('/my-orders/{cartId}', [CartController::class, 'showOrder'])
+                ->whereNumber('cartId');
         });
 
         Route::middleware('auth:sanctum')->prefix('customer-addresses')->name('customer-addresses.')->group(function () {
