@@ -188,15 +188,17 @@ class AccountingSalePoster
         $atelierId = (int) $purchase->atelier_id;
         $cash = round((float) $payment->cash_amount, 2);
         $card = round((float) $payment->card_amount, 2);
-        $amount = round($cash + $card, 2);
+        $cheque = round((float) ($payment->cheque_amount ?? 0), 2);
+        $amount = round($cash + $card + $cheque, 2);
         if ($atelierId <= 0 || $amount < 0.01 || ! AccountingLedger::ready()) {
             return null;
         }
 
-        // مثل فروش: نقد→صندوق، کارت→کارتخوان؛ حساب انتخاب‌شده فقط مقصد واریز بعد از تطبیق است
+        // نقد→صندوق، کارت→کارتخوان، چک→چک دریافتنی؛ حساب بانکی فقط بعد از وصول/تطبیق
         $lines = [];
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.cash'), $cash, 0, 'وصول نقد نسیه');
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.card'), $card, 0, 'وصول کارت نسیه');
+        AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.cheque'), $cheque, 0, 'چک دریافتنی بابت نسیه');
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.ar'), 0, $amount, 'کاهش طلب مشتری');
 
         return AccountingVoucherService::post(

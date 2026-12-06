@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Cheque;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Morilog\Jalali\Jalalian;
 use RuntimeException;
 
@@ -39,6 +40,17 @@ class ChequeController extends Controller
         }
 
         if ($request->boolean('available_for_sale')) {
+            $query->where('type', Cheque::TYPE_RECEIVED)
+                ->where('status', Cheque::STATUS_PENDING)
+                ->whereNull('purchase_id');
+            if (Schema::hasTable('purchase_debt_payments')
+                && Schema::hasColumn('purchase_debt_payments', 'cheque_id')
+            ) {
+                $query->whereDoesntHave('debtPayments');
+            }
+        }
+
+        if ($request->boolean('available_for_debt')) {
             $query->where('type', Cheque::TYPE_RECEIVED)
                 ->where('status', Cheque::STATUS_PENDING)
                 ->whereNull('purchase_id');
@@ -110,6 +122,32 @@ class ChequeController extends Controller
                     $query->where('due_date', '<=', $toCarbon);
                 }
             }
+        }
+
+        if ($request->boolean('available_for_debt')) {
+            $rows = $query->limit(100)->get();
+            if (Schema::hasTable('purchase_debt_payments')
+                && Schema::hasColumn('purchase_debt_payments', 'cheque_id')
+            ) {
+                $rows->load('debtPayments');
+            }
+
+            $payload = $rows
+                ->map(function (Cheque $cheque) {
+                    $available = $cheque->availableForDebtAmount();
+                    if ($available < 0.01) {
+                        return null;
+                    }
+                    $arr = $cheque->toArray();
+                    $arr['available_amount'] = $available;
+                    $arr['allocated_debt_amount'] = $cheque->allocatedToDebtAmount();
+
+                    return $arr;
+                })
+                ->filter()
+                ->values();
+
+            return response(['data' => $payload], 200);
         }
 
         $perPage = max(1, min(100, (int) $request->input('per_page', 20)));

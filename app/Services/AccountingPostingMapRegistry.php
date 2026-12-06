@@ -38,6 +38,7 @@ class AccountingPostingMapRegistry
             self::row('debt_settle.ar', 'collections', 'وصول و اقساط', 'بستن طلب نسیه', $c::CODE_AR, 'کاهش طلب با تسویه'),
             self::row('debt_payment.cash', 'collections', 'وصول و اقساط', 'نقد پرداخت بدهی', $c::CODE_TILL, 'پرداخت جزئی بدهی'),
             self::row('debt_payment.card', 'collections', 'وصول و اقساط', 'کارت پرداخت بدهی', $c::CODE_POS, ''),
+            self::row('debt_payment.cheque', 'collections', 'وصول و اقساط', 'چک پرداخت بدهی', $c::CODE_CHEQUE_RECEIVABLE, 'تسویه نسیه با چک دریافتی'),
             self::row('debt_payment.ar', 'collections', 'وصول و اقساط', 'بستن طلب پرداخت بدهی', $c::CODE_AR, ''),
 
             // فاکتور خرید

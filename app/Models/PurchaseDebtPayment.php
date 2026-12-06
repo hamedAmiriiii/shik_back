@@ -10,8 +10,10 @@ class PurchaseDebtPayment extends Model
     protected $fillable = [
         'purchase_id',
         'shop_account_id',
+        'cheque_id',
         'card_amount',
         'cash_amount',
+        'cheque_amount',
         'note',
         'paid_at',
     ];
@@ -19,6 +21,7 @@ class PurchaseDebtPayment extends Model
     protected $casts = [
         'card_amount' => 'decimal:2',
         'cash_amount' => 'decimal:2',
+        'cheque_amount' => 'decimal:2',
         'paid_at' => 'datetime',
     ];
 
@@ -37,9 +40,17 @@ class PurchaseDebtPayment extends Model
         return $this->belongsTo(ShopAccount::class);
     }
 
+    public function cheque()
+    {
+        return $this->belongsTo(Cheque::class);
+    }
+
     public function getAmountAttribute(): float
     {
-        return round((float) $this->card_amount + (float) $this->cash_amount, 2);
+        return round(
+            (float) $this->card_amount + (float) $this->cash_amount + (float) ($this->cheque_amount ?? 0),
+            2
+        );
     }
 
     public function getPaidAtJalaliAttribute(): ?string

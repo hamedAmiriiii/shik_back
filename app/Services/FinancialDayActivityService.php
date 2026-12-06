@@ -343,15 +343,21 @@ class FinancialDayActivityService
                 $purchase = $payment->purchase;
                 $cash = round((float) $payment->cash_amount, 2);
                 $card = round((float) $payment->card_amount, 2);
-                $amount = round($cash + $card, 2);
+                $cheque = round((float) ($payment->cheque_amount ?? 0), 2);
+                $amount = round($cash + $card + $cheque, 2);
                 if ($amount < 0.01) {
                     continue;
                 }
-                $method = self::cashCardMethod($cash, $card);
+                $method = $cheque >= 0.01 && $cash < 0.01 && $card < 0.01
+                    ? 'cheque'
+                    : self::cashCardMethod($cash, $card);
                 $phone = trim((string) ($purchase->phone ?? ''));
                 $account = $payment->shopAccount?->name;
+                $chequeLabel = $cheque >= 0.01 && $payment->cheque_id
+                    ? 'چک #'.$payment->cheque_id
+                    : ($cheque >= 0.01 ? 'چک' : '');
                 $subtitle = trim(
-                    ($account ? 'حساب '.$account : '')
+                    ($chequeLabel !== '' ? $chequeLabel : ($account ? 'حساب '.$account : ''))
                     .($payment->note ? ' — '.$payment->note : '')
                 );
                 $events[] = self::event(
@@ -743,6 +749,11 @@ class FinancialDayActivityService
             if ($direction === 'in') {
                 // نسیه/اقساطی جدید و چکِ وصول‌نشده را در جمع نقد دریافتی نیاور
                 if (in_array($kind, ['sale_debt', 'sale_installment', 'sale_cheque'], true)) {
+                    continue;
+                }
+                // تسویه نسیه با چک هنوز نقد نیست؛ فقط در سطل تسویه (وصول جداگانه می‌آید)
+                if ($kind === 'debt_settle' && $method === 'cheque') {
+                    $add($in, 'debt_settle', $amount);
                     continue;
                 }
                 $add($in, 'total', $amount);

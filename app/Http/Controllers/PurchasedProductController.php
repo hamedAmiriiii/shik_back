@@ -7,11 +7,13 @@ use App\Models\Purchase;
 use App\Models\Product;
 use App\Models\Installment;
 use App\Models\Cheque;
+use App\Models\PurchaseDebtPayment;
 use App\Models\UserShiksho;
 use App\Models\CustomerPhone;
 use App\Models\Cart;
 use App\Models\CartItem;
 use App\Models\Customer;
+use App\Services\AccountingSalePoster;
 use App\Services\PurchaseHistoryEnricher;
 use App\Services\PurchaseItemReturnService;
 use App\Services\PurchaseReplaceService;
@@ -592,6 +594,14 @@ class PurchasedProductController extends Controller
         $settlement = $paymentBundle['settlement'];
         $linkedCheque = $paymentBundle['linkedCheque'];
         $amountPaidNow = $paymentBundle['amount_paid_now'];
+        /** @var \App\Models\Cheque|null $postSettleCheque */
+        $postSettleCheque = $paymentBundle['post_settle_cheque'] ?? null;
+        $postSettleChequeAmount = round((float) ($paymentBundle['post_settle_cheque_amount'] ?? 0), 2);
+        // چک بزرگ‌تر از فاکتور به purchase وصل نمی‌شود؛ فقط بخشی از آن برای نسیه تخصیص می‌خورد
+        if ($postSettleCheque) {
+            $chequeIds = [];
+            $linkedCheque = null;
+        }
 
         // ایجاد سبد خرید (Purchase)
         $saleAttempts = 4;
@@ -630,6 +640,12 @@ class PurchasedProductController extends Controller
                 $installmentReserve = $replanned['installmentReserve'];
                 $settlement = $replanned['settlement'];
                 $linkedCheque = $replanned['linkedCheque'];
+                $postSettleCheque = $replanned['post_settle_cheque'] ?? null;
+                $postSettleChequeAmount = round((float) ($replanned['post_settle_cheque_amount'] ?? 0), 2);
+                if ($postSettleCheque) {
+                    $chequeIds = [];
+                    $linkedCheque = null;
+                }
                 if (! empty($replanned['paymentType'])) {
                     $paymentType = $replanned['paymentType'];
                 }
@@ -785,6 +801,13 @@ class PurchasedProductController extends Controller
             \App\Services\AccountingSalePoster::post($purchase);
             if ($paymentType === 'installment' && $installmentCount && $installmentAmount) {
                 $this->createInstallments($purchase, $installmentCount, $installmentAmount, $finalTotalAmount);
+            }
+            if ($postSettleCheque && $postSettleChequeAmount >= 0.01 && $paymentType === 'debt') {
+                $this->allocateChequeToDebtPurchase(
+                    $purchase,
+                    $postSettleCheque,
+                    $postSettleChequeAmount
+                );
             }
             DB::commit();
             break;
@@ -1220,7 +1243,8 @@ class PurchasedProductController extends Controller
                 }
             }
             $chequeAmount = round($chequeAmount, 2);
-            if ($chequeAmount > $payableAmount + 0.02) {
+            // چند چک که جمع‌شان از فاکتور بیشتر شود فقط وقتی مجاز است که دقیقاً یک چک باشد
+            if (count($saleChequeIdList) > 1 && $chequeAmount > $payableAmount + 0.02) {
                 throw new \RuntimeException('جمع چک‌ها بیشتر از مبلغ قابل پرداخت فروش است.');
             }
         } elseif ($paymentType === 'cheque') {
@@ -1240,6 +1264,23 @@ class PurchasedProductController extends Controller
         }
 
         if ($paymentType === 'cheque') {
+            // چک بزرگ‌تر از فاکتور: فروش نسیه + تخصیص بخشی از چک (مانده چک برای تسویه‌های بعدی)
+            if ($linkedCheque && $chequeAmount > $payableAmount + 0.02) {
+                if (! $phone) {
+                    throw new \RuntimeException('برای استفاده از چک بزرگ‌تر از فاکتور، شماره موبایل الزامی است.');
+                }
+
+                return [
+                    'payment_type' => 'debt',
+                    'settlement' => ['card_amount' => 0.0, 'cash_amount' => 0.0],
+                    'linkedCheque' => null,
+                    'debt_residual' => round($payableAmount, 2),
+                    'amount_paid_now' => 0.0,
+                    'post_settle_cheque' => $linkedCheque,
+                    'post_settle_cheque_amount' => round($payableAmount, 2),
+                ];
+            }
+
             $immediateDue = round(max(0, $payableAmount - $chequeAmount), 2);
             if ($immediateDue <= 0.02) {
                 $settlement = ['card_amount' => 0.0, 'cash_amount' => 0.0];
@@ -1339,12 +1380,7 @@ class PurchasedProductController extends Controller
         if ($chequeAmount <= 0) {
             throw new \RuntimeException('مبلغ چک نامعتبر است.');
         }
-        if (! $allowPartialCover && $chequeAmount > $payableAmount + 0.02) {
-            throw new \RuntimeException('مبلغ چک بیشتر از مبلغ قابل پرداخت فروش است.');
-        }
-        if ($allowPartialCover && $chequeAmount > $payableAmount + 0.02) {
-            throw new \RuntimeException('مبلغ چک بیشتر از مبلغ قابل پرداخت فروش است.');
-        }
+        // چک بزرگ‌تر از فاکتور مجاز است (تخصیص جزئی روی نسیه / یا پوشش کامل)
 
         return $linkedCheque;
     }
@@ -1507,6 +1543,11 @@ class PurchasedProductController extends Controller
         $settlement = $paymentBundle['settlement'];
         $linkedCheque = $paymentBundle['linkedCheque'];
         $amountPaidNow = $paymentBundle['amount_paid_now'];
+        $postSettleCheque = $paymentBundle['post_settle_cheque'] ?? null;
+        $postSettleChequeAmount = round((float) ($paymentBundle['post_settle_cheque_amount'] ?? 0), 2);
+        if ($postSettleCheque) {
+            $linkedCheque = null;
+        }
 
         return [
             'productsData' => $productsData,
@@ -1521,6 +1562,8 @@ class PurchasedProductController extends Controller
             'amountPaidNow' => $amountPaidNow,
             'installmentReserve' => $installmentReserve,
             'settlement' => $settlement,
+            'post_settle_cheque' => $postSettleCheque,
+            'post_settle_cheque_amount' => $postSettleChequeAmount,
             'linkedCheque' => $linkedCheque,
             'paymentType' => $paymentType,
         ];
@@ -1530,6 +1573,69 @@ class PurchasedProductController extends Controller
 
 
 
+
+    /**
+     * تخصیص بخشی از چک دریافتی به فاکتور نسیه (بدون وصل کردن کل چک به فروش).
+     */
+    private function allocateChequeToDebtPurchase(
+        Purchase $purchase,
+        Cheque $cheque,
+        float $amount
+    ): void {
+        if (! Schema::hasTable('purchase_debt_payments')
+            || ! Schema::hasColumn('purchase_debt_payments', 'cheque_id')
+        ) {
+            throw new \RuntimeException('برای تخصیص چک به نسیه، ستون cheque_id روی purchase_debt_payments لازم است.');
+        }
+
+        $amount = round($amount, 2);
+        if ($amount < 0.01) {
+            return;
+        }
+
+        $locked = Cheque::query()
+            ->where('id', $cheque->id)
+            ->lockForUpdate()
+            ->first();
+        if (! $locked
+            || $locked->type !== Cheque::TYPE_RECEIVED
+            || $locked->status !== Cheque::STATUS_PENDING
+            || $locked->purchase_id
+        ) {
+            throw new \RuntimeException('چک برای تخصیص به نسیه در دسترس نیست.');
+        }
+
+        $locked->load('debtPayments');
+        $available = $locked->availableForDebtAmount();
+        if (($amount - $available) > 0.02) {
+            throw new \RuntimeException('مانده قابل تخصیص چک کافی نیست.');
+        }
+
+        if ($locked->allocatedToDebtAmount() < 0.01) {
+            \App\Services\AccountingMiscPoster::reverseReceivedCheque($locked);
+        }
+
+        $payment = PurchaseDebtPayment::create([
+            'purchase_id' => $purchase->id,
+            'cheque_id' => $locked->id,
+            'card_amount' => 0,
+            'cash_amount' => 0,
+            'cheque_amount' => $amount,
+            'note' => 'تخصیص خودکار چک بزرگ‌تر از فاکتور در فروش',
+            'paid_at' => now(),
+        ]);
+
+        $purchase->unsetRelation('debtPayments');
+        $remainingAfter = round($purchase->outstandingDebtAmount(), 2);
+        $fullySettled = $remainingAfter <= 0.02;
+        $purchase->update([
+            'is_debt_settled' => $fullySettled,
+            'debt_settled_at' => $fullySettled ? now() : $purchase->debt_settled_at,
+            'debt_settlement_note' => $purchase->debt_settlement_note ?: 'تسویه با چک بزرگ‌تر از فاکتور',
+        ]);
+
+        AccountingSalePoster::postDebtPayment($payment->fresh());
+    }
 
     /**
      * ایجاد قسط‌ها برای خرید اقساطی

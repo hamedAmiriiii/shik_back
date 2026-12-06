@@ -366,7 +366,9 @@ class Purchase extends Model
             }
 
             return round((float) $rows->sum(function (PurchaseDebtPayment $row) {
-                return (float) $row->card_amount + (float) $row->cash_amount;
+                return (float) $row->card_amount
+                    + (float) $row->cash_amount
+                    + (float) ($row->cheque_amount ?? 0);
             }), 2);
         }
 
@@ -376,7 +378,9 @@ class Purchase extends Model
         }
 
         return round((float) $query->get()->sum(function (PurchaseDebtPayment $row) {
-            return (float) $row->card_amount + (float) $row->cash_amount;
+            return (float) $row->card_amount
+                + (float) $row->cash_amount
+                + (float) ($row->cheque_amount ?? 0);
         }), 2);
     }
 

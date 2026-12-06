@@ -13,6 +13,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Morilog\Jalali\Jalalian;
@@ -97,6 +98,44 @@ class Cheque extends Model
     public function purchase(): BelongsTo
     {
         return $this->belongsTo(Purchase::class);
+    }
+
+    public function debtPayments(): HasMany
+    {
+        return $this->hasMany(PurchaseDebtPayment::class, 'cheque_id');
+    }
+
+    /** مبلغی از چک که قبلاً برای تسویه نسیه تخصیص داده شده. */
+    public function allocatedToDebtAmount(): float
+    {
+        if (! Schema::hasTable('purchase_debt_payments')
+            || ! Schema::hasColumn('purchase_debt_payments', 'cheque_id')
+        ) {
+            return 0.0;
+        }
+
+        if ($this->relationLoaded('debtPayments')) {
+            return round((float) $this->debtPayments->sum(function (PurchaseDebtPayment $row) {
+                return (float) ($row->cheque_amount ?? 0);
+            }), 2);
+        }
+
+        return round((float) PurchaseDebtPayment::query()
+            ->where('cheque_id', $this->id)
+            ->sum('cheque_amount'), 2);
+    }
+
+    /** مانده قابل تخصیص چک برای تسویه نسیه. */
+    public function availableForDebtAmount(): float
+    {
+        if ($this->type !== self::TYPE_RECEIVED || $this->status !== self::STATUS_PENDING) {
+            return 0.0;
+        }
+        if ($this->purchase_id) {
+            return 0.0;
+        }
+
+        return max(0.0, round((float) $this->amount - $this->allocatedToDebtAmount(), 2));
     }
 
     public function chequeBookLeaf(): BelongsTo
