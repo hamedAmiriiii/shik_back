@@ -747,18 +747,18 @@ class FinancialDayActivityService
             $direction = (string) ($event['direction'] ?? '');
 
             if ($direction === 'in') {
-                // نسیه/اقساطی جدید و چکِ وصول‌نشده را در جمع نقد دریافتی نیاور
+                // رویدادهای غیرنقدی: فقط در سطل مربوطه؛ وارد جمع نقدی نشوند
                 if (in_array($kind, ['sale_debt', 'sale_installment', 'sale_cheque'], true)) {
                     continue;
                 }
-                // تسویه نسیه با چک هنوز نقد نیست؛ فقط در سطل تسویه (وصول جداگانه می‌آید)
                 if ($kind === 'debt_settle' && $method === 'cheque') {
                     $add($in, 'debt_settle', $amount);
                     continue;
                 }
+
+                // از اینجا فقط جریان نقدی/کارتی/وصول واقعی
                 $add($in, 'total', $amount);
                 if ($kind === 'debt_settle') {
-                    // فقط در سطل تسویه نسیه — با نقد/کارت فروش قاطی نشود
                     $add($in, 'debt_settle', $amount);
                 } elseif ($kind === 'cheque_clear_in') {
                     $add($in, 'cheque', $amount);
@@ -776,18 +776,27 @@ class FinancialDayActivityService
                     $add($in, 'other', $amount);
                 }
             } else {
-                $add($out, 'total', $amount);
+                // نسیه تأمین‌کننده و ظهرنویسی چک: غیرنقدی — در سطل‌ها بمانند، نه در جمع نقدی
+                $isNonCashOut = $method === 'credit'
+                    || $kind === 'cheque_transfer'
+                    || ($method === 'cheque' && $kind !== 'cheque_clear_out');
+
                 if ($kind === 'expense_pay') {
                     $add($out, 'expense', $amount);
                 } elseif ($kind === 'invoice_pay') {
                     $add($out, 'invoice', $amount);
                 }
+
                 if ($method === 'cheque' || $kind === 'cheque_clear_out' || $kind === 'cheque_transfer') {
                     $add($out, 'cheque', $amount);
                 } elseif ($method === 'cash' || $method === 'account') {
                     $add($out, 'cash', $amount);
-                } else {
+                } elseif (! $isNonCashOut) {
                     $add($out, 'other', $amount);
+                }
+
+                if (! $isNonCashOut) {
+                    $add($out, 'total', $amount);
                 }
             }
         }
