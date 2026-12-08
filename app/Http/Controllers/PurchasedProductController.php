@@ -1914,16 +1914,23 @@ class PurchasedProductController extends Controller
             ->first();
 
         $credit = 0;
+        $name = null;
         if ($userShiksho) {
             \App\Services\UserCreditGrantService::expireLapsedForUser($userShiksho);
             $userShiksho->refresh();
             $credit = $userShiksho->credit;
+            if (Schema::hasColumn('user_shiksho', 'name')) {
+                $trimmed = trim((string) ($userShiksho->name ?? ''));
+                $name = $trimmed !== '' ? $trimmed : null;
+            }
         }
 
         return response([
             'phone' => $phone,
             'use_credit' => $credit,
             'credit' => $credit,
+            'name' => $name,
+            'customer_name' => $name,
         ], 200);
     }
 
