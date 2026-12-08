@@ -849,44 +849,47 @@ class PurchasedProductController extends Controller
             }
         }
 
-        // اگر شماره تلفن وجود دارد (ویرایش فاکتور پیامک جدید نمی‌فرستد)
+        // اعتبار کسب‌شده باید هم برای فروش جدید و هم بعد از ویرایش/جایگزینی فاکتور اعمال شود.
+        // پیامک فقط برای فروش جدید فرستاده می‌شود (ویرایش پیامک تکراری نمی‌زند).
         $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(false, false);
-        if ($phone && ! $replacePurchase) {
+        if ($phone) {
             $enableLoyaltyCredit = \App\Models\Setting::isEnabled('enable_loyalty_credit', true);
-            
-            if ($enableLoyaltyCredit && $creditEarned > 0) {
-                // اعتبار این خرید روی اعتبار قبلی مشتری جمع می‌شود
-                UserShiksho::updateCredit($phone, $creditEarned, $purchaseAtelierId);
 
-                // ارسال پیامک بعد از ذخیره خرید (فقط اگر اعتبار کسب شده باشد)
-                try {
-                    SmsTools::sendLoyaltyCreditSms(
-                        $phone,
-                        $creditEarned,
-                        $purchaseAtelierId,
-                        (string) $purchase->id,
-                        $customerNameInput
-                    );
-                    $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(false);
-                } catch (\App\Exceptions\InsufficientShopSmsQuotaException) {
-                    $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(true);
-                }
-            } else {
-                // اگر اعتبار غیرفعال باشد یا اعتبار کسب نشده باشد (به دلیل تخفیف)، فقط پیام ساده بفرست
-                try {
-                    SmsTools::sendPurchaseThanksSms($phone, $purchaseAtelierId, (string) $purchase->id);
-                    $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(false);
-                } catch (\App\Exceptions\InsufficientShopSmsQuotaException) {
-                    $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(true);
-                }
+            if ($enableLoyaltyCredit && $creditEarned > 0) {
+                UserShiksho::updateCredit($phone, $creditEarned, $purchaseAtelierId);
             }
 
-            if ($enableLoyaltyCredit) {
+            if (! $replacePurchase) {
+                if ($enableLoyaltyCredit && $creditEarned > 0) {
+                    try {
+                        SmsTools::sendLoyaltyCreditSms(
+                            $phone,
+                            $creditEarned,
+                            $purchaseAtelierId,
+                            (string) $purchase->id,
+                            $customerNameInput
+                        );
+                        $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(false);
+                    } catch (\App\Exceptions\InsufficientShopSmsQuotaException) {
+                        $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(true);
+                    }
+                } else {
+                    try {
+                        SmsTools::sendPurchaseThanksSms($phone, $purchaseAtelierId, (string) $purchase->id);
+                        $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(false);
+                    } catch (\App\Exceptions\InsufficientShopSmsQuotaException) {
+                        $smsMeta = \App\Exceptions\InsufficientShopSmsQuotaException::sideEffectFields(true);
+                    }
+                }
+
+                if ($enableLoyaltyCredit) {
+                    UserShiksho::renewCreditExpiry($phone, $purchaseAtelierId);
+                }
+
+                CustomerPhone::createNewPhone($phone);
+            } elseif ($enableLoyaltyCredit) {
                 UserShiksho::renewCreditExpiry($phone, $purchaseAtelierId);
             }
-
-            // ثبت شماره تلفن در جدول customer_phones
-            CustomerPhone::createNewPhone($phone);
         }
 
         return $this->storePurchaseResponse($purchase, false, (bool) $replacePurchase, $smsMeta);
