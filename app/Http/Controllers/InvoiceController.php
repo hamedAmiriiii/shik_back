@@ -548,6 +548,7 @@ class InvoiceController extends Controller
         $fields = $request->validate([
             'shop_account_id' => 'required|integer|exists:shop_accounts,id',
             'amount' => 'nullable|numeric|min:0.01',
+            'settlement_batch_id' => 'nullable|string|max:36',
         ]);
 
         $accountError = $this->paymentAccountError((int) $invoice->atelier_id, $fields['shop_account_id']);
@@ -559,7 +560,9 @@ class InvoiceController extends Controller
             $invoice = DocumentPaymentService::settle(
                 $invoice,
                 (int) $fields['shop_account_id'],
-                isset($fields['amount']) ? (float) $fields['amount'] : null
+                isset($fields['amount']) ? (float) $fields['amount'] : null,
+                true,
+                $fields['settlement_batch_id'] ?? null
             );
         } catch (RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);

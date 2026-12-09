@@ -15,6 +15,7 @@ class PurchaseDebtPayment extends Model
         'cash_amount',
         'cheque_amount',
         'note',
+        'settlement_batch_id',
         'paid_at',
     ];
 

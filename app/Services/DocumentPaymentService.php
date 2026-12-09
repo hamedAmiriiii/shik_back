@@ -421,8 +421,13 @@ class DocumentPaymentService
         );
     }
 
-    public static function settle(Model $model, int $shopAccountId, ?float $amount = null, bool $postAccounting = true): Model
-    {
+    public static function settle(
+        Model $model,
+        int $shopAccountId,
+        ?float $amount = null,
+        bool $postAccounting = true,
+        ?string $settlementBatchId = null
+    ): Model {
         if (! $model instanceof Expense && ! $model instanceof Invoice) {
             throw new RuntimeException('این سند قابل تسویه از حساب نیست.');
         }
@@ -431,6 +436,7 @@ class DocumentPaymentService
 
         $atelierId = (int) $model->atelier_id;
         $toPost = [];
+        $batchId = self::normalizeSettlementBatchId($settlementBatchId);
 
         if (self::supportsSplits() && $model->payments()->exists()) {
             $creditQuery = $model->payments()->where('method', self::METHOD_CREDIT)->where('settled', false);
@@ -451,15 +457,15 @@ class DocumentPaymentService
                 }
                 $rowAmount = round((float) $row->amount, 2);
                 if ($rowAmount - $left <= 0.001) {
-                    $row->update([
+                    $row->update(self::withSettlementBatch([
                         'settled' => true,
                         'shop_account_id' => $shopAccountId,
-                    ]);
+                    ], $batchId));
                     $toPost[] = (int) $row->id;
                     $left = round($left - $rowAmount, 2);
                 } else {
                     $row->update(['amount' => round($rowAmount - $left, 2)]);
-                    $created = DocumentPayment::create([
+                    $created = DocumentPayment::create(self::withSettlementBatch([
                         'atelier_id' => $atelierId,
                         'invoice_id' => $model instanceof Invoice ? $model->id : null,
                         'expense_id' => $model instanceof Expense ? $model->id : null,
@@ -468,7 +474,7 @@ class DocumentPaymentService
                         'shop_account_id' => $shopAccountId,
                         'settled' => true,
                         'sort_order' => (int) $model->payments()->max('sort_order') + 1,
-                    ]);
+                    ], $batchId));
                     $toPost[] = (int) $created->id;
                     $left = 0;
                 }
@@ -503,6 +509,9 @@ class DocumentPaymentService
             self::ensureLegacySplit($model);
             $legacy = $model->payments()->orderByDesc('id')->first();
             if ($legacy) {
+                if ($batchId) {
+                    $legacy->update(self::withSettlementBatch([], $batchId));
+                }
                 $toPost[] = (int) $legacy->id;
             }
         }
@@ -512,6 +521,29 @@ class DocumentPaymentService
         }
 
         return $fresh;
+    }
+
+    protected static function normalizeSettlementBatchId(?string $settlementBatchId): ?string
+    {
+        $batchId = trim((string) $settlementBatchId);
+        if ($batchId === '' || ! Schema::hasColumn('document_payments', 'settlement_batch_id')) {
+            return null;
+        }
+
+        return mb_substr($batchId, 0, 36);
+    }
+
+    /**
+     * @param  array<string, mixed>  $fields
+     * @return array<string, mixed>
+     */
+    protected static function withSettlementBatch(array $fields, ?string $batchId): array
+    {
+        if ($batchId) {
+            $fields['settlement_batch_id'] = $batchId;
+        }
+
+        return $fields;
     }
 
     /**

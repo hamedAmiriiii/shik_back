@@ -742,6 +742,8 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         Route::get('/grid', [\App\Http\Controllers\PurchaseDebtController::class, 'grid']);
         Route::get('/by-phone', [\App\Http\Controllers\PurchaseDebtController::class, 'byPhone']);
         Route::post('/settle-with-cheque', [\App\Http\Controllers\PurchaseDebtController::class, 'settleWithCheque']);
+        Route::post('/settle-by-amount', [\App\Http\Controllers\PurchaseDebtController::class, 'settleByAmount']);
+        Route::get('/transactions', [\App\Http\Controllers\PurchaseDebtController::class, 'transactions']);
         Route::get('/{purchase}', [\App\Http\Controllers\PurchaseDebtController::class, 'show']);
         Route::post('/{purchase}/settle', [\App\Http\Controllers\PurchaseDebtController::class, 'settle']);
         Route::delete('/{purchase}', [\App\Http\Controllers\PurchaseDebtController::class, 'destroy']);

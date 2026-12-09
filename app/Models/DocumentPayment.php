@@ -28,6 +28,7 @@ class DocumentPayment extends Model
         'cheque_id',
         'settled',
         'sort_order',
+        'settlement_batch_id',
     ];
 
     protected $casts = [

@@ -12,12 +12,14 @@ use App\Models\UserShiksho;
 use App\Services\AccountingMiscPoster;
 use App\Services\AccountingSalePoster;
 use App\Services\DailyTicketNumberService;
+use App\Services\PartyPaymentTransactionService;
 use App\Tools\PhoneTools;
 use App\Tools\PriceTools;
 use App\Tools\ProductQuantityTools;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class PurchaseDebtController extends Controller
 {
@@ -287,17 +289,16 @@ class PurchaseDebtController extends Controller
 
         $purchases = $query->get()->map(fn (Purchase $p) => $this->formatDebtPurchase($p, $customerName));
 
-        $pendingTotal = $purchases
-            ->where('is_debt_settled', false)
-            ->sum('payable_amount');
+        $pendingSummary = $this->pendingDebtSummaryForPhone($atelierId, $phone);
 
         return response([
             'phone' => $phone,
             'name' => $customerName,
             'customer_name' => $customerName,
-            'debt_count' => $purchases->where('is_debt_settled', false)->count(),
-            'total_debt_amount' => round((float) $pendingTotal, 2),
+            'debt_count' => $pendingSummary['debt_count'],
+            'total_debt_amount' => $pendingSummary['total_debt_amount'],
             'purchases' => $purchases,
+            'payment_batches' => $this->formatPaymentBatchesForPhone($atelierId, $phone),
         ], 200);
     }
 
@@ -321,6 +322,41 @@ class PurchaseDebtController extends Controller
         $names = $this->customerNamesByPhone((int) $purchase->atelier_id, array_filter([$purchase->phone]));
 
         return response($this->formatDebtPurchase($purchase, $names[$purchase->phone] ?? null), 200);
+    }
+
+    /**
+     * لیست تراکنش‌های پرداخت بدهکار (وصول نسیه، با گروه‌بندی تجمعی) و بستانکار (پرداخت به ذینفع).
+     */
+    public function transactions(Request $request)
+    {
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+
+        if ($request->has('phone')) {
+            $request->merge([
+                'phone' => PhoneTools::normalizeIranPhone($request->input('phone')),
+            ]);
+        }
+
+        $fields = $request->validate([
+            'side' => 'nullable|string|in:all,debtor,creditor',
+            'phone' => 'nullable|string|regex:/^09\d{9}$/',
+            'from' => 'nullable|string|max:20',
+            'to' => 'nullable|string|max:20',
+            'page' => 'nullable|integer|min:1',
+            'per_page' => 'nullable|integer|min:1|max:100',
+        ]);
+
+        $result = PartyPaymentTransactionService::list(
+            $atelierId,
+            (string) ($fields['side'] ?? 'all'),
+            $fields['phone'] ?? null,
+            $fields['from'] ?? null,
+            $fields['to'] ?? null,
+            (int) ($fields['page'] ?? 1),
+            (int) ($fields['per_page'] ?? 50)
+        );
+
+        return response($result, 200);
     }
 
     /**
@@ -352,6 +388,7 @@ class PurchaseDebtController extends Controller
             'payment_settlement' => 'nullable|string|in:card,cash',
             'note' => 'nullable|string|max:500',
             'shop_account_id' => 'nullable|integer|min:1',
+            'settlement_batch_id' => 'nullable|string|max:36',
         ]);
 
         $shopAccount = null;
@@ -446,6 +483,10 @@ class PurchaseDebtController extends Controller
                 ];
                 if ($shopAccount && Schema::hasColumn('purchase_debt_payments', 'shop_account_id')) {
                     $paymentFields['shop_account_id'] = $shopAccount->id;
+                }
+                $batchId = trim((string) ($fields['settlement_batch_id'] ?? ''));
+                if ($batchId !== '' && Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id')) {
+                    $paymentFields['settlement_batch_id'] = $batchId;
                 }
                 $payment = PurchaseDebtPayment::create($paymentFields);
 
@@ -669,8 +710,12 @@ class PurchaseDebtController extends Controller
                 }
 
                 $note = $fields['note'] ?? null;
+                $chequeBatchId = count($allocations) > 1
+                    && Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id')
+                    ? (string) Str::uuid()
+                    : null;
                 foreach ($allocations as [$purchase, $take, $remainingBefore]) {
-                    $payment = PurchaseDebtPayment::create([
+                    $chequePaymentFields = [
                         'purchase_id' => $purchase->id,
                         'cheque_id' => $cheque->id,
                         'card_amount' => 0,
@@ -678,7 +723,11 @@ class PurchaseDebtController extends Controller
                         'cheque_amount' => $take,
                         'note' => $note,
                         'paid_at' => now(),
-                    ]);
+                    ];
+                    if ($chequeBatchId) {
+                        $chequePaymentFields['settlement_batch_id'] = $chequeBatchId;
+                    }
+                    $payment = PurchaseDebtPayment::create($chequePaymentFields);
 
                     $remainingAfter = PriceTools::roundToman($remainingBefore - $take);
                     $fullySettled = $remainingAfter <= 0.02;
@@ -711,6 +760,241 @@ class PurchaseDebtController extends Controller
             'cheque_id' => (int) $fields['cheque_id'],
             'cheque_amount_used' => $totalChequeUsed,
             'settled' => $settled,
+        ], 200);
+    }
+
+    /**
+     * پرداخت مبلغ مشخص به بدهی یک مشتری — از فاکتورهای قدیمی‌تر به جدیدتر (FIFO).
+     * Body: { phone, amount, shop_account_id, card_amount?, cash_amount?, payment_settlement?, note? }
+     */
+    public function settleByAmount(Request $request)
+    {
+        $this->requireStaffShopUser($request);
+        $atelierId = $this->staffShopAtelierId($request);
+        if ($atelierId === null) {
+            return response()->json([
+                'message' => 'تسویه فقط با حساب پرسنل متصل به فروشگاه امکان‌پذیر است.',
+            ], 422);
+        }
+
+        if (! Schema::hasTable('purchase_debt_payments')) {
+            return response()->json([
+                'message' => 'جدول پرداخت نسیه در دسترس نیست.',
+            ], 422);
+        }
+
+        if ($request->has('phone')) {
+            $request->merge([
+                'phone' => PhoneTools::normalizeIranPhone($request->input('phone')),
+            ]);
+        }
+
+        $fields = $request->validate([
+            'phone' => 'required|string|regex:/^09\d{9}$/',
+            'amount' => 'nullable|numeric|min:0',
+            'card_amount' => 'nullable|numeric|min:0',
+            'cash_amount' => 'nullable|numeric|min:0',
+            'payment_settlement' => 'nullable|string|in:card,cash',
+            'note' => 'nullable|string|max:500',
+            'shop_account_id' => 'required|integer|min:1',
+        ]);
+
+        $shopAccount = ShopAccount::query()
+            ->forAtelier($atelierId)
+            ->active()
+            ->where('id', (int) $fields['shop_account_id'])
+            ->first();
+        if (! $shopAccount) {
+            return response()->json(['message' => 'حساب انتخاب‌شده متعلق به این فروشگاه نیست.'], 422);
+        }
+
+        $card = PriceTools::roundToman((float) ($fields['card_amount'] ?? 0));
+        $cash = PriceTools::roundToman((float) ($fields['cash_amount'] ?? 0));
+        $requestedAmount = isset($fields['amount']) ? PriceTools::roundToman((float) $fields['amount']) : 0.0;
+        $settlement = $fields['payment_settlement'] ?? null;
+
+        if ($card <= 0 && $cash <= 0) {
+            $pay = $requestedAmount;
+            if ($pay < 1) {
+                return response()->json(['message' => 'مبلغ پرداخت باید حداقل ۱ تومان باشد.'], 422);
+            }
+            if ($settlement === 'card') {
+                $card = $pay;
+            } else {
+                $cash = $pay;
+            }
+        }
+
+        $payNow = PriceTools::roundToman($card + $cash);
+        if ($payNow < 1) {
+            return response()->json(['message' => 'مبلغ پرداخت باید حداقل ۱ تومان باشد.'], 422);
+        }
+
+        $phone = (string) $fields['phone'];
+        $settled = [];
+        $hasBatchColumn = Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id');
+        $batchId = $hasBatchColumn ? (string) Str::uuid() : null;
+        $paidAt = now();
+        $totalApplied = 0.0;
+
+        try {
+            DB::transaction(function () use (
+                $request,
+                $atelierId,
+                $phone,
+                $card,
+                $cash,
+                $payNow,
+                $fields,
+                $shopAccount,
+                $hasBatchColumn,
+                $batchId,
+                $paidAt,
+                &$settled,
+                &$totalApplied
+            ) {
+                $purchases = Purchase::query()
+                    ->where('atelier_id', $atelierId)
+                    ->where('payment_type', 'debt')
+                    ->where('phone', $phone)
+                    ->where('is_debt_settled', false)
+                    ->where('total_amount', '>', 0)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($purchases->isEmpty()) {
+                    abort(response()->json(['message' => 'فاکتور نسیهٔ باز برای این مشتری یافت نشد.'], 422));
+                }
+
+                foreach ($purchases as $purchase) {
+                    $this->assertModelBelongsToStaffAtelier($request, $purchase);
+                }
+
+                $remainings = [];
+                $totalRemaining = 0.0;
+                foreach ($purchases as $purchase) {
+                    $purchase->unsetRelation('debtPayments');
+                    $remaining = $purchase->outstandingDebtAmount();
+                    if ($remaining < 0.01) {
+                        continue;
+                    }
+                    $remainings[] = [$purchase, $remaining];
+                    $totalRemaining = PriceTools::roundToman($totalRemaining + $remaining);
+                }
+
+                if ($remainings === []) {
+                    abort(response()->json(['message' => 'مانده بدهی این مشتری صفر است.'], 422));
+                }
+
+                if (($payNow - $totalRemaining) > 0.02) {
+                    abort(response()->json([
+                        'message' => 'مبلغ پرداخت از جمع مانده بدهی بیشتر است.',
+                        'payable_amount' => $totalRemaining,
+                    ], 422));
+                }
+
+                $pool = $payNow;
+                $cardPool = $card;
+                $cashPool = $cash;
+                $note = $fields['note'] ?? null;
+                $hasAccountColumn = Schema::hasColumn('purchase_debt_payments', 'shop_account_id');
+
+                foreach ($remainings as $index => [$purchase, $remaining]) {
+                    if ($pool < 0.01) {
+                        break;
+                    }
+
+                    $take = PriceTools::roundToman(min($remaining, $pool));
+                    if ($take < 0.01) {
+                        break;
+                    }
+
+                    $isLast = ($index === count($remainings) - 1) || ($pool - $take) < 0.01;
+                    if ($isLast || $take >= $pool - 0.02) {
+                        $takeCard = PriceTools::roundToman(min($cardPool, $take));
+                        $takeCash = PriceTools::roundToman($take - $takeCard);
+                        if (($takeCash - $cashPool) > 0.02) {
+                            $takeCash = $cashPool;
+                            $takeCard = PriceTools::roundToman($take - $takeCash);
+                        }
+                    } else {
+                        $takeCard = $payNow > 0
+                            ? PriceTools::roundToman(min($cardPool, min($take, ($card * $take) / $payNow)))
+                            : 0.0;
+                        $takeCash = PriceTools::roundToman($take - $takeCard);
+                        if (($takeCash - $cashPool) > 0.02) {
+                            $takeCash = $cashPool;
+                            $takeCard = PriceTools::roundToman($take - $takeCash);
+                        }
+                    }
+
+                    $paymentFields = [
+                        'purchase_id' => $purchase->id,
+                        'card_amount' => $takeCard,
+                        'cash_amount' => $takeCash,
+                        'note' => $note,
+                        'paid_at' => $paidAt,
+                    ];
+                    if ($hasAccountColumn) {
+                        $paymentFields['shop_account_id'] = $shopAccount->id;
+                    }
+                    if ($hasBatchColumn && $batchId) {
+                        $paymentFields['settlement_batch_id'] = $batchId;
+                    }
+
+                    $payment = PurchaseDebtPayment::create($paymentFields);
+
+                    $remainingAfter = PriceTools::roundToman($remaining - $take);
+                    $fullySettled = $remainingAfter <= 0.02;
+
+                    $purchase->update([
+                        'is_debt_settled' => $fullySettled,
+                        'debt_settled_at' => $fullySettled ? $paidAt : $purchase->debt_settled_at,
+                        'debt_settled_card_amount' => round((float) $purchase->debt_settled_card_amount + $takeCard, 2),
+                        'debt_settled_cash_amount' => round((float) $purchase->debt_settled_cash_amount + $takeCash, 2),
+                        'debt_settlement_note' => $note ?? $purchase->debt_settlement_note,
+                    ]);
+
+                    AccountingSalePoster::postDebtPayment($payment->fresh());
+
+                    $settled[] = [
+                        'purchase_id' => $purchase->id,
+                        'amount' => $take,
+                        'card_amount' => $takeCard,
+                        'cash_amount' => $takeCash,
+                        'remaining_amount' => max(0, $remainingAfter),
+                        'is_debt_settled' => $fullySettled,
+                    ];
+
+                    $totalApplied = PriceTools::roundToman($totalApplied + $take);
+                    $pool = PriceTools::roundToman($pool - $take);
+                    $cardPool = PriceTools::roundToman($cardPool - $takeCard);
+                    $cashPool = PriceTools::roundToman($cashPool - $takeCash);
+                }
+
+                if ($settled === []) {
+                    abort(response()->json(['message' => 'هیچ مبلغی اعمال نشد.'], 422));
+                }
+            });
+        } catch (\Illuminate\Http\Exceptions\HttpResponseException $e) {
+            return $e->getResponse();
+        }
+
+        $invoiceCount = count($settled);
+        $message = $invoiceCount > 1
+            ? number_format($totalApplied).' تومان روی '.$invoiceCount.' فاکتور (از قدیمی‌تر) ثبت شد.'
+            : number_format($totalApplied).' تومان روی ۱ فاکتور ثبت شد.';
+
+        return response([
+            'message' => $message,
+            'settlement_batch_id' => $batchId,
+            'amount_applied' => $totalApplied,
+            'invoice_count' => $invoiceCount,
+            'settled' => $settled,
+            'payment_batches' => $batchId
+                ? $this->formatPaymentBatchesForPhone($atelierId, $phone)
+                : [],
         ], 200);
     }
 
@@ -872,11 +1156,142 @@ class PurchaseDebtController extends Controller
                 'cheque_number' => $cheque ? (string) $cheque->cheque_number : null,
                 'amount' => (float) $payment->amount,
                 'note' => $payment->note,
+                'settlement_batch_id' => Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id')
+                    ? ($payment->settlement_batch_id ? (string) $payment->settlement_batch_id : null)
+                    : null,
                 'paid_at' => $payment->paid_at_jalali,
                 'shop_account_id' => $account ? (int) $account->id : null,
                 'shop_account_name' => $account ? (string) $account->name : null,
             ];
         })->values()->all();
+    }
+
+    /**
+     * @return array{debt_count: int, total_debt_amount: float}
+     */
+    protected function pendingDebtSummaryForPhone(int $atelierId, string $phone): array
+    {
+        $with = [];
+        if (Schema::hasTable('purchase_debt_payments')) {
+            $with[] = 'debtPayments';
+        }
+
+        $pendingPurchases = Purchase::with($with)
+            ->forAtelier($atelierId)
+            ->where('payment_type', 'debt')
+            ->where('phone', $phone)
+            ->where('is_debt_settled', false)
+            ->where('total_amount', '>', 0)
+            ->get();
+
+        $total = 0.0;
+        $count = 0;
+        foreach ($pendingPurchases as $purchase) {
+            $amount = $purchase->outstandingDebtAmount();
+            if ($amount <= 0) {
+                continue;
+            }
+            $count++;
+            $total += $amount;
+        }
+
+        return [
+            'debt_count' => $count,
+            'total_debt_amount' => round($total, 2),
+        ];
+    }
+
+    /**
+     * سندهای پرداخت تجمعی یک مشتری (چند فاکتور با یک مبلغ).
+     *
+     * @return list<array<string, mixed>>
+     */
+    protected function formatPaymentBatchesForPhone(int $atelierId, string $phone): array
+    {
+        if (
+            ! Schema::hasTable('purchase_debt_payments')
+            || ! Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id')
+        ) {
+            return [];
+        }
+
+        $purchaseIds = Purchase::query()
+            ->forAtelier($atelierId)
+            ->where('payment_type', 'debt')
+            ->where('phone', $phone)
+            ->pluck('id')
+            ->all();
+
+        if ($purchaseIds === []) {
+            return [];
+        }
+
+        $with = [];
+        if (Schema::hasColumn('purchase_debt_payments', 'shop_account_id')) {
+            $with[] = 'shopAccount';
+        }
+
+        $payments = PurchaseDebtPayment::query()
+            ->when($with !== [], fn ($q) => $q->with($with))
+            ->whereIn('purchase_id', $purchaseIds)
+            ->whereNotNull('settlement_batch_id')
+            ->where('settlement_batch_id', '!=', '')
+            ->orderBy('paid_at')
+            ->orderBy('id')
+            ->get();
+
+        if ($payments->isEmpty()) {
+            return [];
+        }
+
+        $grouped = [];
+        foreach ($payments as $payment) {
+            $batchId = (string) $payment->settlement_batch_id;
+            if (! isset($grouped[$batchId])) {
+                $account = $payment->relationLoaded('shopAccount') ? $payment->shopAccount : null;
+                $grouped[$batchId] = [
+                    'settlement_batch_id' => $batchId,
+                    'paid_at' => $payment->paid_at_jalali,
+                    'card_amount' => 0.0,
+                    'cash_amount' => 0.0,
+                    'cheque_amount' => 0.0,
+                    'amount' => 0.0,
+                    'note' => $payment->note,
+                    'shop_account_id' => $account ? (int) $account->id : null,
+                    'shop_account_name' => $account ? (string) $account->name : null,
+                    'purchase_ids' => [],
+                    'invoice_count' => 0,
+                ];
+            }
+
+            $grouped[$batchId]['card_amount'] = round(
+                $grouped[$batchId]['card_amount'] + (float) $payment->card_amount,
+                2
+            );
+            $grouped[$batchId]['cash_amount'] = round(
+                $grouped[$batchId]['cash_amount'] + (float) $payment->cash_amount,
+                2
+            );
+            $grouped[$batchId]['cheque_amount'] = round(
+                $grouped[$batchId]['cheque_amount'] + (float) ($payment->cheque_amount ?? 0),
+                2
+            );
+            $grouped[$batchId]['amount'] = round(
+                $grouped[$batchId]['amount'] + (float) $payment->amount,
+                2
+            );
+            $purchaseId = (int) $payment->purchase_id;
+            if (! in_array($purchaseId, $grouped[$batchId]['purchase_ids'], true)) {
+                $grouped[$batchId]['purchase_ids'][] = $purchaseId;
+            }
+        }
+
+        foreach ($grouped as &$batch) {
+            $batch['invoice_count'] = count($batch['purchase_ids']);
+        }
+        unset($batch);
+
+        return array_values($grouped);
     }
 
     /**

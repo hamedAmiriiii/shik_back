@@ -329,51 +329,54 @@ class FinancialDayActivityService
         }
 
         if (Schema::hasTable('purchase_debt_payments')) {
+            $with = ['purchase', 'shopAccount:id,name'];
+            if (Schema::hasColumn('purchase_debt_payments', 'cheque_id')) {
+                $with[] = 'cheque:id,cheque_number';
+            }
+
             $payments = PurchaseDebtPayment::query()
-                ->with(['purchase', 'shopAccount:id,name'])
+                ->with($with)
                 ->whereBetween('paid_at', [$startString, $endString])
                 ->whereHas('purchase', function ($q) use ($atelierId) {
                     $q->forAtelier($atelierId)->where('payment_type', 'debt');
                 })
                 ->orderByDesc('paid_at')
-                ->limit(300)
+                ->orderByDesc('id')
+                ->limit(500)
                 ->get();
 
+            $hasBatchColumn = Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id');
+            $grouped = [];
+            $ungrouped = [];
+
             foreach ($payments as $payment) {
-                $purchase = $payment->purchase;
-                $cash = round((float) $payment->cash_amount, 2);
-                $card = round((float) $payment->card_amount, 2);
-                $cheque = round((float) ($payment->cheque_amount ?? 0), 2);
-                $amount = round($cash + $card + $cheque, 2);
-                if ($amount < 0.01) {
+                $batchId = $hasBatchColumn ? trim((string) ($payment->settlement_batch_id ?? '')) : '';
+                if ($batchId !== '') {
+                    if (! isset($grouped[$batchId])) {
+                        $grouped[$batchId] = [];
+                    }
+                    $grouped[$batchId][] = $payment;
+                } else {
+                    $ungrouped[] = $payment;
+                }
+            }
+
+            foreach ($grouped as $batchId => $rows) {
+                if (count($rows) === 1) {
+                    $ungrouped[] = $rows[0];
                     continue;
                 }
-                $method = $cheque >= 0.01 && $cash < 0.01 && $card < 0.01
-                    ? 'cheque'
-                    : self::cashCardMethod($cash, $card);
-                $phone = trim((string) ($purchase->phone ?? ''));
-                $account = $payment->shopAccount?->name;
-                $chequeLabel = $cheque >= 0.01 && $payment->cheque_id
-                    ? 'چک #'.$payment->cheque_id
-                    : ($cheque >= 0.01 ? 'چک' : '');
-                $subtitle = trim(
-                    ($chequeLabel !== '' ? $chequeLabel : ($account ? 'حساب '.$account : ''))
-                    .($payment->note ? ' — '.$payment->note : '')
-                );
-                $events[] = self::event(
-                    'debt_pay_'.$payment->id,
-                    'in',
-                    'debt_settle',
-                    $method,
-                    'تسویه نسیه'.($phone !== '' ? ' — '.$phone : ' — فاکتور #'.($purchase->id ?? '')),
-                    $subtitle !== '' ? $subtitle : 'وصول طلب نسیه',
-                    $amount,
-                    $cash,
-                    $card,
-                    optional($payment->paid_at)?->timezone('Asia/Tehran'),
-                    $phone !== '' ? '/admin/purchas/customer/'.$phone : '/admin/purchase-debts',
-                    self::partyFromPhone($phone)
-                );
+                $groupEvent = self::debtPaymentGroupEvent($batchId, $rows);
+                if ((float) ($groupEvent['amount'] ?? 0) >= 0.01) {
+                    $events[] = $groupEvent;
+                }
+            }
+
+            foreach ($ungrouped as $payment) {
+                $event = self::debtPaymentEvent($payment);
+                if ((float) ($event['amount'] ?? 0) >= 0.01) {
+                    $events[] = $event;
+                }
             }
         }
 
@@ -850,6 +853,122 @@ class FinancialDayActivityService
         $phone = trim((string) $phone);
 
         return $phone !== '' ? $phone : null;
+    }
+
+    /**
+     * @param  list<PurchaseDebtPayment>  $rows
+     * @return array<string, mixed>
+     */
+    protected static function debtPaymentGroupEvent(string $batchId, array $rows): array
+    {
+        $cash = 0.0;
+        $card = 0.0;
+        $cheque = 0.0;
+        $purchaseIds = [];
+        $phone = '';
+        $account = null;
+        $note = null;
+        $chequeNumber = null;
+        $paidAt = null;
+
+        foreach ($rows as $payment) {
+            $cash += (float) $payment->cash_amount;
+            $card += (float) $payment->card_amount;
+            $cheque += (float) ($payment->cheque_amount ?? 0);
+            $purchase = $payment->purchase;
+            if ($purchase) {
+                $purchaseIds[] = (int) $purchase->id;
+                if ($phone === '') {
+                    $phone = trim((string) ($purchase->phone ?? ''));
+                }
+            }
+            if ($account === null && $payment->shopAccount) {
+                $account = $payment->shopAccount->name;
+            }
+            if ($note === null && $payment->note) {
+                $note = $payment->note;
+            }
+            if ($chequeNumber === null && $payment->relationLoaded('cheque') && $payment->cheque) {
+                $chequeNumber = (string) $payment->cheque->cheque_number;
+            }
+            if ($paidAt === null && $payment->paid_at) {
+                $paidAt = $payment->paid_at;
+            }
+        }
+
+        $cash = round($cash, 2);
+        $card = round($card, 2);
+        $cheque = round($cheque, 2);
+        $amount = round($cash + $card + $cheque, 2);
+        $method = $cheque >= 0.01 && $cash < 0.01 && $card < 0.01
+            ? 'cheque'
+            : self::cashCardMethod($cash, $card);
+        $invoiceCount = count(array_unique($purchaseIds));
+        $chequeLabel = $cheque >= 0.01
+            ? ($chequeNumber ? 'چک '.$chequeNumber : ($rows[0]->cheque_id ? 'چک #'.$rows[0]->cheque_id : 'چک'))
+            : '';
+        $subtitle = trim(
+            'پرداخت تجمعی '.$invoiceCount.' فاکتور'
+            .($chequeLabel !== '' ? ' — '.$chequeLabel : ($account ? ' — حساب '.$account : ''))
+            .($note ? ' — '.$note : '')
+        );
+
+        return self::event(
+            'debt_batch_'.$batchId,
+            'in',
+            'debt_settle',
+            $method,
+            'تسویه نسیه تجمعی'.($phone !== '' ? ' — '.$phone : ''),
+            $subtitle,
+            $amount,
+            $cash,
+            $card,
+            optional($paidAt)?->timezone('Asia/Tehran'),
+            $phone !== '' ? '/admin/purchas/customer/'.$phone : '/admin/purchase-debts',
+            self::partyFromPhone($phone)
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected static function debtPaymentEvent(PurchaseDebtPayment $payment): array
+    {
+        $purchase = $payment->purchase;
+        $cash = round((float) $payment->cash_amount, 2);
+        $card = round((float) $payment->card_amount, 2);
+        $cheque = round((float) ($payment->cheque_amount ?? 0), 2);
+        $amount = round($cash + $card + $cheque, 2);
+        $method = $cheque >= 0.01 && $cash < 0.01 && $card < 0.01
+            ? 'cheque'
+            : self::cashCardMethod($cash, $card);
+        $phone = trim((string) ($purchase->phone ?? ''));
+        $account = $payment->shopAccount?->name;
+        $chequeNumber = $payment->relationLoaded('cheque') && $payment->cheque
+            ? (string) $payment->cheque->cheque_number
+            : null;
+        $chequeLabel = $cheque >= 0.01
+            ? ($chequeNumber ? 'چک '.$chequeNumber : ($payment->cheque_id ? 'چک #'.$payment->cheque_id : 'چک'))
+            : '';
+        $subtitle = trim(
+            ($chequeLabel !== '' ? $chequeLabel : ($account ? 'حساب '.$account : ''))
+            .($payment->note ? ' — '.$payment->note : '')
+        );
+
+        return self::event(
+            'debt_pay_'.$payment->id,
+            'in',
+            'debt_settle',
+            $method,
+            'تسویه نسیه'.($phone !== '' ? ' — '.$phone : ' — فاکتور #'.($purchase->id ?? '')),
+            $subtitle !== '' ? $subtitle : 'وصول طلب نسیه',
+            $amount,
+            $cash,
+            $card,
+            optional($payment->paid_at)?->timezone('Asia/Tehran'),
+            $phone !== '' ? '/admin/purchas/customer/'.$phone : '/admin/purchase-debts',
+            self::partyFromPhone($phone)
+        );
     }
 
     protected static function event(
