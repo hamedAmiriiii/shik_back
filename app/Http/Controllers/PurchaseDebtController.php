@@ -796,13 +796,23 @@ class PurchaseDebtController extends Controller
             'cash_amount' => 'nullable|numeric|min:0',
             'payment_settlement' => 'nullable|string|in:card,cash',
             'note' => 'nullable|string|max:500',
-            'shop_account_id' => 'required|integer|min:1',
+            'shop_account_id' => 'nullable|integer|min:1',
+            'cheque_id' => 'nullable|integer|min:1',
         ]);
+
+        if (! empty($fields['cheque_id'])) {
+            return $this->settleByAmountWithCheque($request, $atelierId, $fields);
+        }
+
+        $shopAccountId = (int) ($fields['shop_account_id'] ?? 0);
+        if ($shopAccountId <= 0) {
+            return response()->json(['message' => 'حساب مقصد وصول را انتخاب کنید.'], 422);
+        }
 
         $shopAccount = ShopAccount::query()
             ->forAtelier($atelierId)
             ->active()
-            ->where('id', (int) $fields['shop_account_id'])
+            ->where('id', $shopAccountId)
             ->first();
         if (! $shopAccount) {
             return response()->json(['message' => 'حساب انتخاب‌شده متعلق به این فروشگاه نیست.'], 422);
@@ -991,6 +1001,199 @@ class PurchaseDebtController extends Controller
             'settlement_batch_id' => $batchId,
             'amount_applied' => $totalApplied,
             'invoice_count' => $invoiceCount,
+            'settled' => $settled,
+            'payment_batches' => $batchId
+                ? $this->formatPaymentBatchesForPhone($atelierId, $phone)
+                : [],
+        ], 200);
+    }
+
+    /**
+     * پرداخت مبلغ با چک روی بدهی یک مشتری — FIFO از قدیمی‌تر.
+     *
+     * @param  array<string, mixed>  $fields
+     */
+    protected function settleByAmountWithCheque(Request $request, int $atelierId, array $fields)
+    {
+        if (! Schema::hasColumn('purchase_debt_payments', 'cheque_id')) {
+            return response()->json([
+                'message' => 'برای تسویه چکی، ستون cheque_id روی purchase_debt_payments لازم است.',
+            ], 422);
+        }
+
+        $phone = (string) $fields['phone'];
+        $requestedAmount = isset($fields['amount']) ? PriceTools::roundToman((float) $fields['amount']) : 0.0;
+        $settled = [];
+        $hasBatchColumn = Schema::hasColumn('purchase_debt_payments', 'settlement_batch_id');
+        $batchId = $hasBatchColumn ? (string) Str::uuid() : null;
+        $paidAt = now();
+        $totalApplied = 0.0;
+        $chequeId = (int) $fields['cheque_id'];
+
+        try {
+            DB::transaction(function () use (
+                $request,
+                $atelierId,
+                $phone,
+                $requestedAmount,
+                $fields,
+                $chequeId,
+                $hasBatchColumn,
+                $batchId,
+                $paidAt,
+                &$settled,
+                &$totalApplied
+            ) {
+                $cheque = Cheque::query()
+                    ->where('atelier_id', $atelierId)
+                    ->where('id', $chequeId)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $cheque) {
+                    abort(response()->json(['message' => 'چک یافت نشد.'], 404));
+                }
+                if ($cheque->type !== Cheque::TYPE_RECEIVED || $cheque->status !== Cheque::STATUS_PENDING) {
+                    abort(response()->json(['message' => 'فقط چک دریافتیِ در انتظار برای تسویه نسیه مجاز است.'], 422));
+                }
+                if ($cheque->purchase_id) {
+                    abort(response()->json(['message' => 'این چک قبلاً به فروش وصل شده و برای تسویه نسیه قابل استفاده نیست.'], 422));
+                }
+
+                $cheque->load('debtPayments');
+                $available = $cheque->availableForDebtAmount();
+                if ($available < 0.01) {
+                    abort(response()->json(['message' => 'مانده قابل تخصیص این چک صفر است.'], 422));
+                }
+
+                $hadNoDebtAllocation = $cheque->allocatedToDebtAmount() < 0.01;
+
+                $purchases = Purchase::query()
+                    ->where('atelier_id', $atelierId)
+                    ->where('payment_type', 'debt')
+                    ->where('phone', $phone)
+                    ->where('is_debt_settled', false)
+                    ->where('total_amount', '>', 0)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($purchases->isEmpty()) {
+                    abort(response()->json(['message' => 'فاکتور نسیهٔ باز برای این مشتری یافت نشد.'], 422));
+                }
+
+                foreach ($purchases as $purchase) {
+                    $this->assertModelBelongsToStaffAtelier($request, $purchase);
+                }
+
+                $remainings = [];
+                $totalRemaining = 0.0;
+                foreach ($purchases as $purchase) {
+                    $purchase->unsetRelation('debtPayments');
+                    $remaining = $purchase->outstandingDebtAmount();
+                    if ($remaining < 0.01) {
+                        continue;
+                    }
+                    $remainings[] = [$purchase, $remaining];
+                    $totalRemaining = PriceTools::roundToman($totalRemaining + $remaining);
+                }
+
+                if ($remainings === []) {
+                    abort(response()->json(['message' => 'مانده بدهی این مشتری صفر است.'], 422));
+                }
+
+                $payNow = $requestedAmount > 0 ? $requestedAmount : min($available, $totalRemaining);
+                $payNow = PriceTools::roundToman(min($payNow, $available, $totalRemaining));
+                if ($payNow < 1) {
+                    abort(response()->json(['message' => 'مبلغ پرداخت باید حداقل ۱ تومان باشد.'], 422));
+                }
+                if (($requestedAmount > 0) && (($requestedAmount - $available) > 0.02)) {
+                    abort(response()->json([
+                        'message' => 'مبلغ پرداخت از مانده قابل تخصیص چک بیشتر است.',
+                        'available_amount' => $available,
+                    ], 422));
+                }
+                if (($requestedAmount > 0) && (($requestedAmount - $totalRemaining) > 0.02)) {
+                    abort(response()->json([
+                        'message' => 'مبلغ پرداخت از جمع مانده بدهی بیشتر است.',
+                        'payable_amount' => $totalRemaining,
+                    ], 422));
+                }
+
+                if ($hadNoDebtAllocation) {
+                    AccountingMiscPoster::reverseReceivedCheque($cheque);
+                }
+
+                $pool = $payNow;
+                $note = $fields['note'] ?? null;
+
+                foreach ($remainings as [$purchase, $remaining]) {
+                    if ($pool < 0.01) {
+                        break;
+                    }
+
+                    $take = PriceTools::roundToman(min($remaining, $pool));
+                    if ($take < 0.01) {
+                        break;
+                    }
+
+                    $paymentFields = [
+                        'purchase_id' => $purchase->id,
+                        'cheque_id' => $cheque->id,
+                        'card_amount' => 0,
+                        'cash_amount' => 0,
+                        'cheque_amount' => $take,
+                        'note' => $note,
+                        'paid_at' => $paidAt,
+                    ];
+                    if ($hasBatchColumn && $batchId) {
+                        $paymentFields['settlement_batch_id'] = $batchId;
+                    }
+
+                    $payment = PurchaseDebtPayment::create($paymentFields);
+
+                    $remainingAfter = PriceTools::roundToman($remaining - $take);
+                    $fullySettled = $remainingAfter <= 0.02;
+
+                    $purchase->update([
+                        'is_debt_settled' => $fullySettled,
+                        'debt_settled_at' => $fullySettled ? $paidAt : $purchase->debt_settled_at,
+                        'debt_settlement_note' => $note ?? $purchase->debt_settlement_note,
+                    ]);
+
+                    AccountingSalePoster::postDebtPayment($payment->fresh());
+
+                    $settled[] = [
+                        'purchase_id' => $purchase->id,
+                        'amount' => $take,
+                        'cheque_amount' => $take,
+                        'remaining_amount' => max(0, $remainingAfter),
+                        'is_debt_settled' => $fullySettled,
+                    ];
+
+                    $totalApplied = PriceTools::roundToman($totalApplied + $take);
+                    $pool = PriceTools::roundToman($pool - $take);
+                }
+
+                if ($settled === []) {
+                    abort(response()->json(['message' => 'هیچ مبلغی اعمال نشد.'], 422));
+                }
+            });
+        } catch (\Illuminate\Http\Exceptions\HttpResponseException $e) {
+            return $e->getResponse();
+        }
+
+        $invoiceCount = count($settled);
+        $message = $invoiceCount > 1
+            ? number_format($totalApplied).' تومان با چک روی '.$invoiceCount.' فاکتور (از قدیمی‌تر) ثبت شد.'
+            : number_format($totalApplied).' تومان با چک روی ۱ فاکتور ثبت شد.';
+
+        return response([
+            'message' => $message,
+            'settlement_batch_id' => $batchId,
+            'amount_applied' => $totalApplied,
+            'invoice_count' => $invoiceCount,
+            'cheque_id' => $chequeId,
             'settled' => $settled,
             'payment_batches' => $batchId
                 ? $this->formatPaymentBatchesForPhone($atelierId, $phone)
