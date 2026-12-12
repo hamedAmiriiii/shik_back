@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AccountingServiceInvoice;
 use App\Models\Atelier;
 use App\Models\GatewayPayment;
 use App\Models\RepairRequest;
@@ -514,6 +515,8 @@ class GatewayPaymentService
                 app(TableOrderCheckoutService::class)->fulfillOnlinePayment($locked, $refId);
             } elseif ($locked->type === GatewayPayment::TYPE_BILLIARD_REGISTRATION) {
                 app(BilliardRegistrationService::class)->fulfillOnlinePayment($locked, $refId);
+            } elseif ($locked->type === GatewayPayment::TYPE_ACCOUNTING_SERVICE_INVOICE) {
+                $this->fulfillAccountingServiceInvoice($locked);
             } else {
                 throw new RuntimeException('نوع خرید پشتیبانی نمی‌شود.');
             }
@@ -752,6 +755,27 @@ class GatewayPaymentService
             ];
         }
 
+        if ($type === GatewayPayment::TYPE_ACCOUNTING_SERVICE_INVOICE) {
+            $invoice = AccountingServiceInvoice::query()->find($itemId);
+            if (! $invoice || ! $invoice->isPayable()) {
+                throw new RuntimeException('این فاکتور حسابداری قابل پرداخت نیست.');
+            }
+            if ($atelierId && (int) $invoice->atelier_id !== (int) $atelierId) {
+                throw new RuntimeException('این فاکتور متعلق به فروشگاه شما نیست.');
+            }
+
+            return [
+                (int) $invoice->amount_rial,
+                'پرداخت حق‌الزحمه حسابداری '.$invoice->period_label,
+                [
+                    'accounting_service_invoice_id' => (int) $invoice->id,
+                    'contract_id' => (int) $invoice->contract_id,
+                    'period_key' => $invoice->period_key,
+                    'period_label' => $invoice->period_label,
+                ],
+            ];
+        }
+
         if ($type === GatewayPayment::TYPE_TABLE_ORDER) {
             $order = TableOrder::query()->find($itemId);
             if (! $order || ($atelierId !== null && (int) $order->atelier_id !== (int) $atelierId)) {
@@ -926,6 +950,20 @@ class GatewayPaymentService
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    protected function fulfillAccountingServiceInvoice(GatewayPayment $payment): void
+    {
+        $invoiceId = (int) ($payment->meta['accounting_service_invoice_id'] ?? $payment->item_id);
+        $invoice = AccountingServiceInvoice::query()->where('id', $invoiceId)->lockForUpdate()->first();
+        if (! $invoice) {
+            throw new RuntimeException('فاکتور حسابداری یافت نشد.');
+        }
+        if ((int) $invoice->atelier_id !== (int) $payment->atelier_id) {
+            throw new RuntimeException('فاکتور حسابداری با فروشگاه پرداخت هم‌خوان نیست.');
+        }
+
+        app(AccountingServiceContractService::class)->markInvoicePaid($invoice, (int) $payment->id);
     }
 
     protected function sanitizeReturnUrl(?string $url, bool $keepPathOnFallbackHost = false): string

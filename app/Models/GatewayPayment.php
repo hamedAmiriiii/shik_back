@@ -22,6 +22,9 @@ class GatewayPayment extends Model
 
     public const TYPE_BILLIARD_REGISTRATION = 'billiard_registration';
 
+    /** پرداخت ماهانه قرارداد خدمات حسابداری فروشگاه */
+    public const TYPE_ACCOUNTING_SERVICE_INVOICE = 'accounting_service_invoice';
+
     public const STATUS_PENDING = 'pending';
 
     public const STATUS_PAID = 'paid';

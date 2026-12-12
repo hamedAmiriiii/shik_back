@@ -69,7 +69,7 @@ class ShopPermissionCatalog
             ['key' => 'shop_tables', 'label' => 'میز و سفارش میز', 'prefixes' => ['shop-tables', 'table-orders', 'table-pagers']],
             ['key' => 'shop_services', 'label' => 'خدمات اتاق', 'prefixes' => ['shop-services', 'table-service-requests']],
             ['key' => 'settings', 'label' => 'تنظیمات فروشگاه', 'prefixes' => ['settings']],
-            ['key' => 'reports', 'label' => 'گزارش مالی', 'prefixes' => ['financial-report', 'reports']],
+            ['key' => 'reports', 'label' => 'گزارش مالی', 'prefixes' => ['financial-report', 'reports', 'accounting-service']],
             ['key' => 'accounting', 'label' => 'حسابداری', 'prefixes' => ['accounting']],
             ['key' => 'shop_sms', 'label' => 'باشگاه مشتریان / پیامک', 'prefixes' => ['shop-sms-logs', 'shop-sms-quota', 'sms-package-orders', 'sms-packages', 'sms-logs', 'payments', 'product-stock-notify', 'category-stock-notify']],
             ['key' => 'backup', 'label' => 'پشتیبان‌گیری', 'prefixes' => ['shop-backup']],

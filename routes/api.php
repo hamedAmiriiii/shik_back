@@ -451,6 +451,19 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         ->middleware('throttle:6,1');
     Route::post('shop-contract/accept', [\App\Http\Controllers\ShopContractController::class, 'accept'])
         ->middleware('throttle:15,1');
+
+    // قرارداد خدمات حسابداری فروشگاه (مدیر فروشگاه)
+    Route::get('accounting-service', [\App\Http\Controllers\AccountingServiceContractController::class, 'show']);
+    Route::post('accounting-service/request', [\App\Http\Controllers\AccountingServiceContractController::class, 'request'])
+        ->middleware('throttle:10,1');
+    Route::post('accounting-service/send-code', [\App\Http\Controllers\AccountingServiceContractController::class, 'sendCode'])
+        ->middleware('throttle:6,1');
+    Route::post('accounting-service/accept', [\App\Http\Controllers\AccountingServiceContractController::class, 'accept'])
+        ->middleware('throttle:15,1');
+    Route::post('accounting-service/invoices/{invoice}/pay', [\App\Http\Controllers\AccountingServiceContractController::class, 'payInvoice'])
+        ->where('invoice', '[0-9]+')
+        ->middleware('throttle:20,1');
+
     Route::get('shop-permissions', [\App\Http\Controllers\ShopEmployeeController::class, 'permissionOptions']);
 
     // حسابرس: صاحب فروشگاه مدیریت می‌کند، حسابرس بین فروشگاه‌هایش جابه‌جا می‌شود
@@ -827,6 +840,21 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         Route::get('consultation-requests/{consultationRequest}', [\App\Http\Controllers\Admin\ConsultationRequestController::class, 'show']);
         Route::put('consultation-requests/{consultationRequest}', [\App\Http\Controllers\Admin\ConsultationRequestController::class, 'update']);
         Route::delete('consultation-requests/{consultationRequest}', [\App\Http\Controllers\Admin\ConsultationRequestController::class, 'destroy']);
+
+        // قرارداد حسابداری فروشگاه — درخواست‌ها، تنظیم هزینه، آیتم‌های اضافه
+        Route::get('accounting-service/offers', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'offers']);
+        Route::get('accounting-service/offers/{offer}', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'showOffer'])
+            ->where('offer', '[0-9]+');
+        Route::post('accounting-service/offers', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'createOfferForShop']);
+        Route::put('accounting-service/offers/{offer}', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'configureOffer'])
+            ->where('offer', '[0-9]+');
+        Route::post('accounting-service/offers/{offer}/cancel', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'cancelOffer'])
+            ->where('offer', '[0-9]+');
+        Route::get('accounting-service/shops', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'shops']);
+        Route::get('accounting-service/addons', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'addons']);
+        Route::post('accounting-service/addons', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'storeAddon']);
+        Route::put('accounting-service/addons/{addon}', [\App\Http\Controllers\Admin\AccountingServiceAdminController::class, 'updateAddon'])
+            ->where('addon', '[0-9]+');
 
         Route::resource("/log-sms", \App\Http\Controllers\Admin\LogSmsController::class)->only("index");
 
