@@ -428,14 +428,6 @@ class AccountingServiceContractService
         $contractNo = $offer->contract_number ?: '……';
         $monthlyLabel = self::formatRial($monthly).' ('.self::formatToman($monthly).')';
 
-        $addonLines = '';
-        foreach ($offer->items as $item) {
-            $addonLines .= "\n• ".$item->title.': '.self::formatRial((int) $item->price_rial);
-        }
-        if ($addonLines === '') {
-            $addonLines = "\n• مورد اضافه‌ای تعریف نشده است.";
-        }
-
         return [
             [
                 'title' => 'شماره و تاریخ قرارداد',
@@ -465,7 +457,7 @@ class AccountingServiceContractService
             [
                 'title' => 'ماده ۶ ـ مبلغ قرارداد و نحوه پرداخت',
                 'highlight' => true,
-                'body' => "۱. حق‌الزحمه خدمات موضوع قرارداد مبلغ {$monthlyLabel} به‌صورت ماهانه تعیین می‌گردد.\n۲. پرداخت حق‌الزحمه به‌صورت ماهانه و در تاریخ {$paymentDay} هر ماه انجام می‌شود.\n۳. هزینه ماه‌های ناقص در ابتدا یا انتهای قرارداد، متناسب با تعداد روزهای ارائه خدمات محاسبه می‌شود.\n۴. پرداخت از طریق اطلاعات بانکی زیر یا درگاه بانکی موجود در نرم‌افزار انجام می‌شود:\nنام مجموعه: ".self::PROVIDER_BANK_NAME."\nشماره کارت: ".self::PROVIDER_CARD."\n۵. هزینه خدمات خارج از موضوع قرارداد با توافق جداگانه محاسبه خواهد شد.\n\nجزئیات مبلغ ماهانه:\n• بیس هزینه: ".self::formatRial((int) $offer->base_fee_rial).$addonLines."\n• جمع ماهانه: {$monthlyLabel}",
+                'body' => "۱. حق‌الزحمه خدمات موضوع قرارداد مبلغ {$monthlyLabel} به‌صورت ماهانه تعیین می‌گردد.\n۲. پرداخت حق‌الزحمه به‌صورت ماهانه و در تاریخ {$paymentDay} هر ماه انجام می‌شود.\n۳. هزینه ماه‌های ناقص در ابتدا یا انتهای قرارداد، متناسب با تعداد روزهای ارائه خدمات محاسبه می‌شود.\n۴. پرداخت از طریق اطلاعات بانکی زیر یا درگاه بانکی موجود در نرم‌افزار انجام می‌شود:\nنام مجموعه: ".self::PROVIDER_BANK_NAME."\nشماره کارت: ".self::PROVIDER_CARD."\n۵. هزینه خدمات خارج از موضوع قرارداد با توافق جداگانه محاسبه خواهد شد.",
             ],
             [
                 'title' => 'ماده ۷ ـ تعهدات مجری',
