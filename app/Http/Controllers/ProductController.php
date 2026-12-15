@@ -319,20 +319,24 @@ class ProductController extends Controller
         return $barcode;
     }
 
-    private function productValidationRules(int $atelierId, ?int $ignoreProductId = null): array
+    private function productValidationRules(int $atelierId, ?int $ignoreProductId = null, bool $forUpdate = false): array
     {
+        $required = $forUpdate ? 'sometimes|required' : 'required';
+
         $barcodeRules = $ignoreProductId === null
             ? ['nullable', 'string', 'min:1', 'max:255', $this->uniqueBarcodeRule($atelierId)]
-            : ['required', 'string', 'min:1', 'max:255', $this->uniqueBarcodeRule($atelierId, $ignoreProductId)];
+            : ($forUpdate
+                ? ['sometimes', 'required', 'string', 'min:1', 'max:255', $this->uniqueBarcodeRule($atelierId, $ignoreProductId)]
+                : ['required', 'string', 'min:1', 'max:255', $this->uniqueBarcodeRule($atelierId, $ignoreProductId)]);
 
         return [
-            'name' => 'required|string|max:255',
+            'name' => $required.'|string|max:255',
             'description' => 'nullable|string|max:500',
             'display_order' => 'nullable|integer|min:0|max:9999',
-            'purchase_price' => 'required|numeric|min:0',
+            'purchase_price' => $required.'|numeric|min:0',
             'purchased_on' => 'nullable|date_format:Y-m-d',
-            'sale_price' => 'required|numeric|min:0',
-            'quantity' => 'required|numeric|min:0',
+            'sale_price' => $required.'|numeric|min:0',
+            'quantity' => $required.'|numeric|min:0',
             'unit_type' => 'nullable|string|in:'.Product::UNIT_PIECE.','.Product::UNIT_KG.','.Product::UNIT_METER,
             'barcode' => $barcodeRules,
             'original_sale_price' => 'nullable|numeric|min:0',
@@ -686,7 +690,7 @@ class ProductController extends Controller
         }
 
         $fields = $request->validate(
-            $this->productValidationRules($atelierId, $product->id),
+            $this->productValidationRules($atelierId, $product->id, true),
             $this->productValidationMessages()
         );
 
@@ -696,7 +700,9 @@ class ProductController extends Controller
         }
 
         $previousQuantity = (float) ($product->quantity ?? 0);
-        $product->update($prepared);
+        if ($prepared !== []) {
+            $product->update($prepared);
+        }
         $this->syncProductRelations($product, $request->all());
 
         $newQuantity = (float) ($product->fresh()->quantity ?? $previousQuantity);
@@ -968,31 +974,45 @@ class ProductController extends Controller
     {
         $fields = $this->normalizeProductDescriptionField($fields);
         $fields = $this->normalizeProductDisplayOrderField($fields, false);
-        $fields['unit_type'] = $fields['unit_type'] ?? ($product->unit_type ?? Product::UNIT_PIECE);
-        if ($error = ProductQuantityTools::validateProductStockQuantity($fields['quantity'], $fields['unit_type'])) {
-            return $error;
-        }
-        $fields['quantity'] = ProductQuantityTools::normalize($fields['quantity'], $fields['unit_type']);
         $atelierId = $product->atelier_id !== null ? (int) $product->atelier_id : null;
 
-        if (isset($fields['discount_percent'])) {
-            if ($fields['discount_percent'] >= 0) {
-                $basePrice = $fields['sale_price'] ?? $product->original_sale_price;
-                $discountAmount = ($basePrice * $fields['discount_percent']) / 100;
-                $priceAfterDiscount = max(0, $basePrice - $discountAmount);
-                $fields['sale_price'] = PriceTools::roundSalePrice((float) $priceAfterDiscount, $atelierId);
-                $fields['original_sale_price'] = PriceTools::roundSalePrice((float) $basePrice, $atelierId);
+        if (array_key_exists('quantity', $fields) || array_key_exists('unit_type', $fields)) {
+            $fields['unit_type'] = $fields['unit_type'] ?? ($product->unit_type ?? Product::UNIT_PIECE);
+            $quantity = array_key_exists('quantity', $fields) ? $fields['quantity'] : $product->quantity;
+            if ($error = ProductQuantityTools::validateProductStockQuantity($quantity, $fields['unit_type'])) {
+                return $error;
             }
-            unset($fields['discount_percent']);
-        } else {
-            $fields['sale_price'] = PriceTools::roundSalePrice((float) $fields['sale_price'], $atelierId);
-            if (! isset($fields['original_sale_price'])) {
-                if ($product->original_sale_price !== null) {
-                    $fields['original_sale_price'] = PriceTools::roundSalePrice((float) $product->original_sale_price, $atelierId);
-                } else {
-                    $fields['original_sale_price'] = $fields['sale_price'];
+            if (array_key_exists('quantity', $fields)) {
+                $fields['quantity'] = ProductQuantityTools::normalize($fields['quantity'], $fields['unit_type']);
+            }
+        }
+
+        $hasPriceRelated = array_key_exists('discount_percent', $fields)
+            || array_key_exists('sale_price', $fields)
+            || array_key_exists('original_sale_price', $fields);
+
+        if ($hasPriceRelated) {
+            if (isset($fields['discount_percent'])) {
+                if ($fields['discount_percent'] >= 0) {
+                    $basePrice = $fields['sale_price'] ?? $product->original_sale_price;
+                    $discountAmount = ($basePrice * $fields['discount_percent']) / 100;
+                    $priceAfterDiscount = max(0, $basePrice - $discountAmount);
+                    $fields['sale_price'] = PriceTools::roundSalePrice((float) $priceAfterDiscount, $atelierId);
+                    $fields['original_sale_price'] = PriceTools::roundSalePrice((float) $basePrice, $atelierId);
                 }
-            } else {
+                unset($fields['discount_percent']);
+            } elseif (array_key_exists('sale_price', $fields)) {
+                $fields['sale_price'] = PriceTools::roundSalePrice((float) $fields['sale_price'], $atelierId);
+                if (! isset($fields['original_sale_price'])) {
+                    if ($product->original_sale_price !== null) {
+                        $fields['original_sale_price'] = PriceTools::roundSalePrice((float) $product->original_sale_price, $atelierId);
+                    } else {
+                        $fields['original_sale_price'] = $fields['sale_price'];
+                    }
+                } else {
+                    $fields['original_sale_price'] = PriceTools::roundSalePrice((float) $fields['original_sale_price'], $atelierId);
+                }
+            } elseif (array_key_exists('original_sale_price', $fields)) {
                 $fields['original_sale_price'] = PriceTools::roundSalePrice((float) $fields['original_sale_price'], $atelierId);
             }
         }
