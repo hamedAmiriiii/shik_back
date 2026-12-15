@@ -441,6 +441,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::prefix('shop-sms-logs')->name('shop-sms-logs.')->group(function () {
         Route::get('/', [\App\Http\Controllers\ShopSmsLogController::class, 'index']);
         Route::post('refresh-pending', [\App\Http\Controllers\ShopSmsLogController::class, 'refreshPending']);
+        Route::post('resend-failed', [\App\Http\Controllers\ShopSmsLogController::class, 'resendFailed']);
         Route::post('{shopSmsLog}/refresh-status', [\App\Http\Controllers\ShopSmsLogController::class, 'refreshStatus']);
         Route::get('/{shopSmsLog}', [\App\Http\Controllers\ShopSmsLogController::class, 'show']);
     });

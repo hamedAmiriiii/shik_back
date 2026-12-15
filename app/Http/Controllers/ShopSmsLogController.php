@@ -177,4 +177,82 @@ class ShopSmsLogController extends Controller
             'failed' => $failed,
         ], 200);
     }
+
+    /**
+     * ارسال مجدد پیامک‌های «خطا در ارسال» همین صفحه (بر اساس شناسه)
+     */
+    public function resendFailed(Request $request)
+    {
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+
+        if (! Schema::hasColumn('shop_sms_logs', 'delivery_status')) {
+            return response([
+                'message' => 'ستون وضعیت پیامک هنوز روی دیتابیس اعمال نشده است.',
+                'resent' => 0,
+                'failed' => 0,
+            ], 503);
+        }
+
+        $ids = $request->input('ids', []);
+        if (! is_array($ids)) {
+            $ids = [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn ($id) => $id > 0)));
+
+        if ($ids === []) {
+            return response([
+                'message' => 'هیچ پیامکی برای ارسال مجدد انتخاب نشده است.',
+                'resent' => 0,
+                'failed' => 0,
+            ], 422);
+        }
+
+        $limit = 50;
+        if (count($ids) > $limit) {
+            $ids = array_slice($ids, 0, $limit);
+        }
+
+        $logs = ShopSmsLog::where('atelier_id', $atelierId)
+            ->whereIn('id', $ids)
+            ->where('delivery_status', ShopSmsLog::STATUS_SEND_FAILED)
+            ->orderBy('id', 'desc')
+            ->get();
+
+        if ($logs->isEmpty()) {
+            return response([
+                'message' => 'پیامک ناموفقی برای ارسال مجدد یافت نشد.',
+                'resent' => 0,
+                'failed' => 0,
+            ], 200);
+        }
+
+        $resent = 0;
+        $failed = 0;
+        $updatedLogs = [];
+
+        foreach ($logs as $log) {
+            try {
+                $updated = SmsTools::resendShopSmsLog($log);
+                if (($updated->getAttributes()['delivery_status'] ?? null) === ShopSmsLog::STATUS_SEND_FAILED) {
+                    $failed++;
+                } else {
+                    $resent++;
+                }
+                $updatedLogs[] = $updated;
+            } catch (\Throwable $e) {
+                $failed++;
+                $updatedLogs[] = $log->fresh() ?? $log;
+            }
+        }
+
+        return response([
+            'message' => $resent > 0
+                ? "{$resent} پیامک با موفقیت ارسال شد".($failed > 0 ? "، {$failed} ناموفق" : '')
+                : 'ارسال مجدد ناموفق بود',
+            'requested' => $logs->count(),
+            'resent' => $resent,
+            'failed' => $failed,
+            'data' => $updatedLogs,
+        ], 200);
+    }
 }

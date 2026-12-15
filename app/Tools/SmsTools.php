@@ -537,6 +537,61 @@ class SmsTools
     }
 
     /**
+     * ارسال مجدد پیامکی که قبلاً با خطای ارسال ثبت شده.
+     * اعتبار قبلاً کسر شده؛ دوباره کسر نمی‌شود و همان رکورد به‌روز می‌شود.
+     */
+    public static function resendShopSmsLog(ShopSmsLog $log): ShopSmsLog
+    {
+        $attrs = $log->getAttributes();
+        $status = $attrs['delivery_status'] ?? null;
+        if ($status !== ShopSmsLog::STATUS_SEND_FAILED) {
+            throw new \InvalidArgumentException('فقط پیامک‌های با وضعیت خطا در ارسال قابل ارسال مجدد هستند.');
+        }
+
+        $phone = trim((string) ($attrs['phone'] ?? ''));
+        $message = (string) ($attrs['message'] ?? '');
+        if ($phone === '' || trim($message) === '') {
+            throw new \InvalidArgumentException('شماره یا متن پیامک برای ارسال مجدد موجود نیست.');
+        }
+
+        try {
+            $result = self::dispatchFreeText($phone, $message, true);
+            $providerFields = self::providerFieldsFromDispatch($result);
+            if (empty($providerFields)) {
+                $providerFields = [
+                    'delivery_status' => ($result['ok'] ?? false)
+                        ? ShopSmsLog::STATUS_SENT
+                        : ShopSmsLog::STATUS_SEND_FAILED,
+                    'status_checked_at' => now(),
+                ];
+            }
+
+            $log->fill($providerFields);
+            $log->save();
+            $log->refresh();
+
+            return $log;
+        } catch (\Throwable $e) {
+            Log::warning('shop sms resend failed', [
+                'shop_sms_log_id' => $log->id,
+                'phone' => $phone,
+                'error' => $e->getMessage(),
+            ]);
+
+            if (self::shopSmsDeliveryColumnsReady()) {
+                $log->fill([
+                    'delivery_status' => ShopSmsLog::STATUS_SEND_FAILED,
+                    'status_checked_at' => now(),
+                ]);
+                $log->save();
+                $log->refresh();
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
      * @param  array  $json
      * @param  bool  $httpOk
      * @return array
