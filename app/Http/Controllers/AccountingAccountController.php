@@ -54,13 +54,19 @@ class AccountingAccountController extends Controller
         $rows = \App\Services\ChartOfAccountsSeeder::expenseLinkableAccounts($atelierId);
 
         return response([
-            'data' => $rows->map(fn (AccountingAccount $account) => [
-                'id' => $account->id,
-                'code' => $account->code,
-                'name' => $account->name,
-                'level' => $account->level,
-                'level_label' => $account->levelLabel(),
-            ])->values()->all(),
+            'data' => $rows->map(function (AccountingAccount $account) {
+                $bucket = strpos((string) $account->code, '121') === 0 ? 'capex' : 'opex';
+
+                return [
+                    'id' => $account->id,
+                    'code' => $account->code,
+                    'name' => $account->name,
+                    'level' => $account->level,
+                    'level_label' => $account->levelLabel(),
+                    'kind' => $account->kind,
+                    'bucket' => $bucket,
+                ];
+            })->values()->all(),
         ], 200);
     }
 
