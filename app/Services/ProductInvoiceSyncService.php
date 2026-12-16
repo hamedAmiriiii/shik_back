@@ -163,7 +163,11 @@ class ProductInvoiceSyncService
             if (! empty($row['stock_target_set'])) {
                 return true;
             }
-            if (in_array((string) ($row['stock_target'] ?? ''), InvoiceItem::stockTargets(), true)) {
+            $own = (string) ($row['stock_target'] ?? '');
+            if ($own === 'normal') {
+                $own = InvoiceItem::STOCK_CAPITAL;
+            }
+            if (in_array($own, InvoiceItem::postingTargets(), true)) {
                 return true;
             }
         }
@@ -180,7 +184,11 @@ class ProductInvoiceSyncService
             return false;
         }
         foreach ($items as $item) {
-            if (in_array((string) ($item->stock_target ?? ''), InvoiceItem::stockTargets(), true)) {
+            $own = (string) ($item->stock_target ?? '');
+            if ($own === 'normal') {
+                $own = InvoiceItem::STOCK_CAPITAL;
+            }
+            if (in_array($own, InvoiceItem::postingTargets(), true)) {
                 return true;
             }
         }
@@ -198,7 +206,10 @@ class ProductInvoiceSyncService
         bool $anyExplicit
     ): bool {
         $own = (string) ($row['stock_target'] ?? '');
-        if (in_array($own, InvoiceItem::stockTargets(), true)) {
+        if ($own === 'normal') {
+            $own = InvoiceItem::STOCK_CAPITAL;
+        }
+        if (in_array($own, InvoiceItem::postingTargets(), true)) {
             return $own === $want;
         }
         if ($anyExplicit) {

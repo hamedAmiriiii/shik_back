@@ -708,10 +708,11 @@ class InvoiceController extends Controller
                 }
             }
             foreach ($invoice->items as $item) {
-                $resolved = $item->resolvedStockTarget($invoiceTarget !== '' ? $invoiceTarget : null);
-                if ($resolved !== null) {
-                    $item->setAttribute('stock_target', $resolved);
-                }
+                // برای UI نوع حسابداری (شامل سرمایه/هزینه) را برگردان؛ نه فقط نوع انبار
+                $item->setAttribute(
+                    'stock_target',
+                    $item->postingKind($invoiceTarget !== '' ? $invoiceTarget : null)
+                );
             }
         }
 
@@ -1116,7 +1117,7 @@ class InvoiceController extends Controller
             if (! empty($row['stock_target_set'])) {
                 return true;
             }
-            if (in_array((string) ($row['stock_target'] ?? ''), InvoiceItem::stockTargets(), true)) {
+            if (in_array((string) ($row['stock_target'] ?? ''), InvoiceItem::postingTargets(), true)) {
                 return true;
             }
         }
@@ -1133,7 +1134,7 @@ class InvoiceController extends Controller
             return false;
         }
         foreach ($items as $item) {
-            if (in_array((string) ($item->stock_target ?? ''), InvoiceItem::stockTargets(), true)) {
+            if (in_array((string) ($item->stock_target ?? ''), InvoiceItem::postingTargets(), true)) {
                 return true;
             }
         }

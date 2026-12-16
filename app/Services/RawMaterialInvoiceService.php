@@ -600,7 +600,11 @@ class RawMaterialInvoiceService
             return false;
         }
         foreach ($invoice->items as $item) {
-            if (in_array((string) ($item->stock_target ?? ''), InvoiceItem::stockTargets(), true)) {
+            $own = (string) ($item->stock_target ?? '');
+            if ($own === 'normal') {
+                $own = InvoiceItem::STOCK_CAPITAL;
+            }
+            if (in_array($own, InvoiceItem::postingTargets(), true)) {
                 return true;
             }
         }
@@ -617,7 +621,11 @@ class RawMaterialInvoiceService
         $own = Schema::hasColumn('invoice_items', 'stock_target')
             ? (string) ($item->stock_target ?? '')
             : '';
-        if (in_array($own, InvoiceItem::stockTargets(), true)) {
+        if ($own === 'normal') {
+            $own = InvoiceItem::STOCK_CAPITAL;
+        }
+        // سرمایه/هزینه و انواع انبار همگی نوع صریح‌اند
+        if (in_array($own, InvoiceItem::postingTargets(), true)) {
             return $own === $want;
         }
         if ($anyExplicit) {

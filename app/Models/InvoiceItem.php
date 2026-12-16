@@ -63,6 +63,7 @@ class InvoiceItem extends Model
 
     /**
      * نوع انبار این قلم؛ اگر روی قلم نباشد از نوع کل فاکتور (فاکتورهای قدیمی) ارث می‌برد.
+     * سرمایه/هزینه صریح‌اند و نباید با stock_target انبار فاکتور یا لات‌ها بازنویسی شوند.
      */
     public function resolvedStockTarget(?string $invoiceTarget = null): ?string
     {
@@ -72,6 +73,10 @@ class InvoiceItem extends Model
         }
         if (in_array($own, self::stockTargets(), true)) {
             return $own;
+        }
+        // سرمایه یا هزینه روی قلم ثبت شده؛ دیگر از نوع انبار فاکتور ارث نبر
+        if (in_array($own, self::postingTargets(), true)) {
+            return null;
         }
 
         $fallback = is_string($invoiceTarget) ? trim($invoiceTarget) : '';
