@@ -16,7 +16,8 @@ use Throwable;
  */
 class AccountingOwnerCreditCapitalService
 {
-    public const SOURCE_TYPE = AccountingVoucher::SOURCE_MANUAL;
+    /** balance_adjust: اجازه ثبت روی 21101 والد (مثل سند خودکار هزینه) */
+    public const SOURCE_TYPE = AccountingVoucher::SOURCE_BALANCE_ADJUST;
 
     public const SOURCE_ID_BASE = 480001;
 
@@ -125,6 +126,7 @@ class AccountingOwnerCreditCapitalService
                 $sourceId,
                 $userNames
             ) {
+                // بدهکار همان 21101 که سند هزینه بستانکار کرده (حتی اگر والد باشد)
                 $voucher = AccountingVoucherService::post(
                     $atelierId,
                     $today,
