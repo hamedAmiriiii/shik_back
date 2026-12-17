@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Console\Commands\AccountingFlowSelfTest;
 use App\Models\AccountingVoucher;
+use App\Services\AccountingExpenseSyncService;
 use App\Services\AccountingOpeningService;
 use App\Services\AccountingOperationReversalService;
 use App\Services\AccountingPeriodCloseService;
@@ -360,6 +361,45 @@ class AccountingVoucherController extends Controller
     public function reverseSettlement(Request $request, AccountingVoucher $accountingVoucher)
     {
         return $this->reverseOperation($request, $accountingVoucher);
+    }
+
+    /**
+     * سند حسابداری هزینه‌های بدون voucher فعال را می‌سازد (مثلاً بعد از واردات اکسل).
+     * POST /api/accounting/sync-expenses
+     * body: { dry_run?: bool, user_names?: string[], all?: bool, limit?: int }
+     */
+    public function syncExpenses(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if (! AccountingVoucher::tablesReady()) {
+            return response()->json([
+                'message' => 'جدول سند حسابداری وجود ندارد.',
+            ], 422);
+        }
+
+        $fields = $request->validate([
+            'dry_run' => 'sometimes|boolean',
+            'all' => 'sometimes|boolean',
+            'limit' => 'sometimes|integer|min:0|max:5000',
+            'user_names' => 'sometimes|array',
+            'user_names.*' => 'string|max:255',
+        ]);
+
+        $result = AccountingExpenseSyncService::syncMissing(
+            $atelierId,
+            (bool) ($fields['dry_run'] ?? false),
+            array_values($fields['user_names'] ?? []),
+            (bool) ($fields['all'] ?? false),
+            (int) ($fields['limit'] ?? 0)
+        );
+
+        return response([
+            'ok' => $result['fail'] === 0,
+            'message' => $result['dry_run']
+                ? "dry-run: {$result['total']} هزینه بدون سند فعال"
+                : "سینک تمام شد — ok={$result['ok']} skip={$result['skip']} fail={$result['fail']}",
+            'data' => $result,
+        ], 200);
     }
 
     /**
