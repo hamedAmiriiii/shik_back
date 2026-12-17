@@ -41,7 +41,7 @@ class PurchasedProductController extends Controller
     // فقط Purchase هایی که:
     // 1. cart_id ندارند (فروش فیزیکی مستقیم)
     // 2. یا cart_id دارند و Cart status آن‌ها shipped است
-    // 3. مبلغ باقی‌مانده > 0 یا حداقل یک برگشت ثبت شده (ردپای فاکتور برگشتی)
+    // 3. مبلغ > 0، یا برگشت دارد، یا هنوز ردیف کالا دارد (فروش صفرشدهٔ باگ‌دار هم دیده شود)
     $query = Purchase::with([
             'purchasedProducts.product',
             'purchasedProducts.producedGood',
@@ -57,7 +57,8 @@ class PurchasedProductController extends Controller
     }
     $query->where('atelier_id', $atelierId)
         ->where(function ($amountQuery) use ($hasReturnTable) {
-            $amountQuery->where('total_amount', '>', 0);
+            $amountQuery->where('total_amount', '>', 0)
+                ->orWhereHas('purchasedProducts');
             if ($hasReturnTable) {
                 $amountQuery->orWhereHas('itemReturns');
             }

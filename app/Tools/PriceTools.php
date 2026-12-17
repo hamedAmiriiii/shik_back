@@ -62,7 +62,9 @@ class PriceTools
             return 0.0;
         }
 
-        return (float) (round($amount / 1000) * 1000);
+        $rounded = (float) (round($amount / 1000) * 1000);
+        // مبالغ مثبت کوچک (مثل ۱ تومان تست) را صفر نکن
+        return $rounded > 0 ? $rounded : round($amount, 0);
     }
 
     public static function roundToTen(float $amount): float
@@ -71,7 +73,9 @@ class PriceTools
             return 0.0;
         }
 
-        return (float) (round($amount / 10) * 10);
+        $rounded = (float) (round($amount / 10) * 10);
+        // مبالغ زیر ۵ تومان با رند ده‌تایی صفر می‌شدند
+        return $rounded > 0 ? $rounded : round($amount, 0);
     }
 
     /**
