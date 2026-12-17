@@ -7,6 +7,7 @@ use App\Models\AccountingVoucher;
 use App\Services\AccountingExpenseSyncService;
 use App\Services\AccountingOpeningService;
 use App\Services\AccountingOwnerCreditCapitalService;
+use App\Services\AccountingShopCreditCashSettleService;
 use App\Services\AccountingOperationReversalService;
 use App\Services\AccountingPeriodCloseService;
 use App\Services\AccountingReportService;
@@ -425,6 +426,43 @@ class AccountingVoucherController extends Controller
             $result = AccountingOwnerCreditCapitalService::convert(
                 $atelierId,
                 array_values($fields['user_names']),
+                (bool) ($fields['dry_run'] ?? false)
+            );
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response([
+            'ok' => true,
+            'message' => $result['message'],
+            'data' => $result,
+        ], 200);
+    }
+
+    /**
+     * نسیهٔ هزینه‌های پرداخت‌شده از پول مغازه را با کاهش نقد/بانک می‌بندد.
+     * POST /api/accounting/settle-shop-credit-from-cash
+     * body: { dry_run?: bool, user_names: string[], shop_account_id?: int }
+     */
+    public function settleShopCreditFromCash(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if (! AccountingVoucher::tablesReady()) {
+            return response()->json(['message' => 'جدول سند حسابداری وجود ندارد.'], 422);
+        }
+
+        $fields = $request->validate([
+            'dry_run' => 'sometimes|boolean',
+            'user_names' => 'required|array|min:1',
+            'user_names.*' => 'string|max:255',
+            'shop_account_id' => 'nullable|integer|min:1',
+        ]);
+
+        try {
+            $result = AccountingShopCreditCashSettleService::settle(
+                $atelierId,
+                array_values($fields['user_names']),
+                isset($fields['shop_account_id']) ? (int) $fields['shop_account_id'] : null,
                 (bool) ($fields['dry_run'] ?? false)
             );
         } catch (RuntimeException $e) {
