@@ -1332,7 +1332,8 @@ class PurchasedProductController extends Controller
             throw new \RuntimeException('برای مانده نسیه شماره موبایل الزامی است.');
         }
 
-        if ($paymentType === 'mixed' && $covered < 0.02 && $debtResidual < 0.02) {
+        // فاکتور رایگان (مبلغ ۰): بدون روش پرداخت هم مجاز است
+        if ($paymentType === 'mixed' && $payableAmount > 0.02 && $covered < 0.02 && $debtResidual < 0.02) {
             throw new \RuntimeException('در حالت ترکیبی حداقل یکی از نقد، کارت، چک یا نسیه را مشخص کنید.');
         }
 
