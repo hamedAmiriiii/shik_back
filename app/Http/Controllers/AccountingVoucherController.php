@@ -6,6 +6,7 @@ use App\Console\Commands\AccountingFlowSelfTest;
 use App\Models\AccountingVoucher;
 use App\Services\AccountingExpenseSyncService;
 use App\Services\AccountingOpeningService;
+use App\Services\AccountingOwnerCreditCapitalService;
 use App\Services\AccountingOperationReversalService;
 use App\Services\AccountingPeriodCloseService;
 use App\Services\AccountingReportService;
@@ -398,6 +399,41 @@ class AccountingVoucherController extends Controller
             'message' => $result['dry_run']
                 ? "dry-run: {$result['total']} هزینه بدون سند فعال"
                 : "سینک تمام شد — ok={$result['ok']} skip={$result['skip']} fail={$result['fail']}",
+            'data' => $result,
+        ], 200);
+    }
+
+    /**
+     * نسیهٔ هزینه‌های پرداخت‌شده از جیب صاحب را به سرمایه ۳۱۱ منتقل می‌کند.
+     * POST /api/accounting/convert-owner-credit-to-equity
+     * body: { dry_run?: bool, user_names: string[] }
+     */
+    public function convertOwnerCreditToEquity(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if (! AccountingVoucher::tablesReady()) {
+            return response()->json(['message' => 'جدول سند حسابداری وجود ندارد.'], 422);
+        }
+
+        $fields = $request->validate([
+            'dry_run' => 'sometimes|boolean',
+            'user_names' => 'required|array|min:1',
+            'user_names.*' => 'string|max:255',
+        ]);
+
+        try {
+            $result = AccountingOwnerCreditCapitalService::convert(
+                $atelierId,
+                array_values($fields['user_names']),
+                (bool) ($fields['dry_run'] ?? false)
+            );
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response([
+            'ok' => true,
+            'message' => $result['message'],
             'data' => $result,
         ], 200);
     }

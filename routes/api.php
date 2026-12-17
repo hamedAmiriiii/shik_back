@@ -552,6 +552,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::post('accounting/vouchers/{accountingVoucher}/reverse-settlement', [\App\Http\Controllers\AccountingVoucherController::class, 'reverseSettlement']);
     Route::post('accounting/opening', [\App\Http\Controllers\AccountingVoucherController::class, 'opening']);
     Route::post('accounting/sync-expenses', [\App\Http\Controllers\AccountingVoucherController::class, 'syncExpenses']);
+    Route::post('accounting/convert-owner-credit-to-equity', [\App\Http\Controllers\AccountingVoucherController::class, 'convertOwnerCreditToEquity']);
     Route::get('accounting/period-close/preview', [\App\Http\Controllers\AccountingPeriodCloseController::class, 'preview']);
     Route::post('accounting/period-close/reopen', [\App\Http\Controllers\AccountingPeriodCloseController::class, 'reopen']);
     Route::get('accounting/period-close', [\App\Http\Controllers\AccountingPeriodCloseController::class, 'status']);
