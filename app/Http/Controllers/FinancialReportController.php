@@ -14,6 +14,7 @@ use App\Services\ShopSalesReportService;
 use App\Services\AccountingPeriodCloseService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Morilog\Jalali\Jalalian;
 use Carbon\Carbon;
 
@@ -459,6 +460,139 @@ class FinancialReportController extends Controller
             'uncollected_debts' => round($uncollectedDebts, 2),
             'credit_used_total' => round($metrics['credit_used_total'], 2),
         ];
+    }
+
+    /**
+     * گزارش شکاف سرمایه: فاکتور خرید در برابر فروش قابل‌استفاده، پرداخت از مغازه و بدهی بستانکاران.
+     * GET /api/financial-report/capital-gap
+     */
+    public function capitalGap(Request $request)
+    {
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+
+        $hasVat = Schema::hasColumn('invoices', 'vat_amount');
+        $hasDiscount = Schema::hasColumn('invoices', 'discount_amount');
+        $invoicePayableExpr = 'GREATEST(0, amount'
+            .($hasVat ? ' + COALESCE(vat_amount, 0)' : '')
+            .($hasDiscount ? ' - COALESCE(discount_amount, 0)' : '')
+            .')';
+
+        $invoicesPayable = (float) DB::table('invoices')
+            ->where('atelier_id', $atelierId)
+            ->selectRaw("COALESCE(SUM({$invoicePayableExpr}), 0) as total")
+            ->value('total');
+
+        $invoicesPaidFromShop = 0.0;
+        $supplierApOpen = 0.0;
+        if (Schema::hasTable('document_payments')) {
+            $invoicesPaidFromShop = (float) DB::table('document_payments as dp')
+                ->join('invoices as i', 'i.id', '=', 'dp.invoice_id')
+                ->where('i.atelier_id', $atelierId)
+                ->where('dp.settled', true)
+                ->whereNotNull('dp.shop_account_id')
+                ->sum('dp.amount');
+
+            $supplierApOpen = (float) DB::table('document_payments as dp')
+                ->join('invoices as i', 'i.id', '=', 'dp.invoice_id')
+                ->where('i.atelier_id', $atelierId)
+                ->where('dp.method', DocumentPaymentService::METHOD_CREDIT)
+                ->where('dp.settled', false)
+                ->sum('dp.amount');
+        }
+
+        $salesGross = (float) Purchase::forAtelier($atelierId)->sum('total_amount');
+        $creditUsed = (float) Purchase::forAtelier($atelierId)->sum('credit_used');
+
+        $customerDebtUncollected = $this->sumOpenCustomerDebt($atelierId);
+        $salesUsable = max(0, $salesGross - $creditUsed - $customerDebtUncollected);
+        $capitalGap = $invoicesPayable - $salesUsable;
+
+        return response([
+            'invoices_payable' => round($invoicesPayable, 0),
+            'sales_total' => round($salesGross, 0),
+            'credit_used' => round($creditUsed, 0),
+            'customer_debt_uncollected' => round($customerDebtUncollected, 0),
+            'sales_usable' => round($salesUsable, 0),
+            'capital_gap' => round($capitalGap, 0),
+            'invoices_paid_from_shop' => round($invoicesPaidFromShop, 0),
+            'supplier_ap_open' => round($supplierApOpen, 0),
+            'meta' => [
+                'atelier_id' => $atelierId,
+                'scope' => 'all',
+                'formula' => [
+                    'sales_usable' => 'فروش کل − اعتبار − نسیه مشتری باز',
+                    'capital_gap' => 'کل فاکتور خرید − فروش قابل‌استفاده',
+                ],
+            ],
+        ], 200);
+    }
+
+    /**
+     * مانده نسیهٔ مشتری روی فروش‌های payment_type=debt (منهای پرداخت‌های بعدی و تسویه).
+     */
+    private function sumOpenCustomerDebt(int $atelierId): float
+    {
+        $purchases = Purchase::forAtelier($atelierId)
+            ->where('payment_type', 'debt')
+            ->where('total_amount', '>', 0)
+            ->get([
+                'id',
+                'total_amount',
+                'discount_amount',
+                'credit_used',
+                'cash_amount',
+                'card_amount',
+                'is_debt_settled',
+                'debt_settled_cash_amount',
+                'debt_settled_card_amount',
+            ]);
+
+        if ($purchases->isEmpty()) {
+            return 0.0;
+        }
+
+        $paidByPurchase = [];
+        if (Schema::hasTable('purchase_debt_payments')) {
+            $cashCol = Schema::hasColumn('purchase_debt_payments', 'cash_amount');
+            $cardCol = Schema::hasColumn('purchase_debt_payments', 'card_amount');
+            $chequeCol = Schema::hasColumn('purchase_debt_payments', 'cheque_amount');
+            $parts = [];
+            if ($cashCol) {
+                $parts[] = 'COALESCE(cash_amount, 0)';
+            }
+            if ($cardCol) {
+                $parts[] = 'COALESCE(card_amount, 0)';
+            }
+            if ($chequeCol) {
+                $parts[] = 'COALESCE(cheque_amount, 0)';
+            }
+            if ($parts !== []) {
+                $expr = implode(' + ', $parts);
+                $paidByPurchase = DB::table('purchase_debt_payments')
+                    ->whereIn('purchase_id', $purchases->pluck('id')->all())
+                    ->selectRaw("purchase_id, COALESCE(SUM({$expr}), 0) as paid")
+                    ->groupBy('purchase_id')
+                    ->pluck('paid', 'purchase_id')
+                    ->all();
+            }
+        }
+
+        $open = 0.0;
+        foreach ($purchases as $p) {
+            $payable = max(
+                0,
+                (float) $p->total_amount - (float) ($p->discount_amount ?? 0) - (float) ($p->credit_used ?? 0)
+            );
+            $collected = (float) ($p->cash_amount ?? 0) + (float) ($p->card_amount ?? 0);
+            $collected += (float) ($paidByPurchase[(int) $p->id] ?? 0);
+            if ((bool) ($p->is_debt_settled ?? false)) {
+                $collected += (float) ($p->debt_settled_cash_amount ?? 0)
+                    + (float) ($p->debt_settled_card_amount ?? 0);
+            }
+            $open += max(0, $payable - $collected);
+        }
+
+        return round($open, 2);
     }
 
     /**

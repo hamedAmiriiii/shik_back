@@ -769,6 +769,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     // Financial Report routes - requires authentication
     Route::prefix('financial-report')->name('financial-report.')->group(function () {
         Route::get('/monthly', [\App\Http\Controllers\FinancialReportController::class, 'monthlyReport']);
+        Route::get('/capital-gap', [\App\Http\Controllers\FinancialReportController::class, 'capitalGap']);
         Route::get('/outstanding', [\App\Http\Controllers\OutstandingSettlementController::class, 'index']);
         Route::get('/reminders', [\App\Http\Controllers\OutstandingSettlementController::class, 'reminders']);
     });
