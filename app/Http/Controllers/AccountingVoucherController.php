@@ -443,7 +443,12 @@ class AccountingVoucherController extends Controller
     /**
      * نسیهٔ باز فاکتور خرید (پرداخت‌شده از سرمایه صاحب) را به ۳۱۱ منتقل می‌کند.
      * POST /api/accounting/convert-invoice-credit-to-equity
-     * body: { dry_run?: bool, amount?: number }  — بدون amount = همه نسیه باز فاکتور
+     * body: {
+     *   dry_run?: bool,
+     *   amount?: number,
+     *   exclude_phones?: string[],          // بدهی واقعی که باید باز بماند
+     *   exclude_beneficiary_ids?: int[]
+     * }
      */
     public function convertInvoiceCreditToEquity(Request $request)
     {
@@ -455,13 +460,19 @@ class AccountingVoucherController extends Controller
         $fields = $request->validate([
             'dry_run' => 'sometimes|boolean',
             'amount' => 'nullable|numeric|min:0.01',
+            'exclude_phones' => 'sometimes|array',
+            'exclude_phones.*' => 'string|max:32',
+            'exclude_beneficiary_ids' => 'sometimes|array',
+            'exclude_beneficiary_ids.*' => 'integer|min:1',
         ]);
 
         try {
             $result = AccountingInvoiceCreditCapitalService::convert(
                 $atelierId,
                 isset($fields['amount']) ? (float) $fields['amount'] : null,
-                (bool) ($fields['dry_run'] ?? false)
+                (bool) ($fields['dry_run'] ?? false),
+                array_values($fields['exclude_beneficiary_ids'] ?? []),
+                array_values($fields['exclude_phones'] ?? [])
             );
         } catch (RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);

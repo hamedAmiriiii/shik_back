@@ -22,19 +22,28 @@ class AccountingInvoiceCreditCapitalService
     public const SOURCE_ID_BASE = 480201;
 
     /**
+     * @param  array<int, int>  $excludeBeneficiaryIds
+     * @param  array<int, string>  $excludePhones
      * @return array{
      *   dry_run: bool,
      *   invoice_count: int,
      *   payment_count: int,
      *   total_amount: float,
      *   supplier_ap_open_before: float,
+     *   excluded_ap_open: float,
+     *   exclude_beneficiary_ids: array<int, int>,
      *   voucher_id: ?int,
      *   already_done: bool,
      *   message: string
      * }
      */
-    public static function convert(int $atelierId, ?float $amount = null, bool $dryRun = false): array
-    {
+    public static function convert(
+        int $atelierId,
+        ?float $amount = null,
+        bool $dryRun = false,
+        array $excludeBeneficiaryIds = [],
+        array $excludePhones = []
+    ): array {
         if ($atelierId <= 0) {
             throw new RuntimeException('فروشگاه نامعتبر است.');
         }
@@ -54,19 +63,25 @@ class AccountingInvoiceCreditCapitalService
             $sourceId
         );
 
-        $apOpen = self::supplierApOpen($atelierId);
-        $maxAmount = $amount !== null
-            ? round(max(0, min((float) $amount, $apOpen)), 2)
-            : round($apOpen, 2);
+        $excludeIds = self::resolveExcludedBeneficiaryIds($atelierId, $excludeBeneficiaryIds, $excludePhones);
+        $apOpenAll = self::supplierApOpen($atelierId);
+        $excludedOpen = self::supplierApOpen($atelierId, $excludeIds, onlyExcluded: true);
+        $apOpenConvertible = self::supplierApOpen($atelierId, $excludeIds);
 
-        $plan = self::planPayments($atelierId, $maxAmount);
+        $maxAmount = $amount !== null
+            ? round(max(0, min((float) $amount, $apOpenConvertible)), 2)
+            : round($apOpenConvertible, 2);
+
+        $plan = self::planPayments($atelierId, $maxAmount, $excludeIds);
 
         $base = [
             'dry_run' => $dryRun,
             'invoice_count' => count($plan['invoice_ids']),
             'payment_count' => count($plan['rows']),
             'total_amount' => $plan['total'],
-            'supplier_ap_open_before' => $apOpen,
+            'supplier_ap_open_before' => $apOpenAll,
+            'excluded_ap_open' => $excludedOpen,
+            'exclude_beneficiary_ids' => $excludeIds,
             'voucher_id' => $existing ? (int) $existing->id : null,
             'already_done' => (bool) $existing,
         ];
@@ -79,7 +94,7 @@ class AccountingInvoiceCreditCapitalService
             return $base + [
                 'message' => $plan['total'] < 0.01
                     ? 'نسیه باز فاکتور برای تبدیل به سرمایه پیدا نشد.'
-                    : "dry-run: {$base['invoice_count']} فاکتور / {$plan['total']}",
+                    : "dry-run: {$base['invoice_count']} فاکتور / {$plan['total']} — کنارگذاشته={$excludedOpen}",
             ];
         }
 
@@ -170,30 +185,108 @@ class AccountingInvoiceCreditCapitalService
             'invoice_count' => count($plan['invoice_ids']),
             'payment_count' => count($plan['rows']),
             'total_amount' => $plan['total'],
-            'supplier_ap_open_before' => $apOpen,
+            'supplier_ap_open_before' => $apOpenAll,
+            'excluded_ap_open' => $excludedOpen,
+            'exclude_beneficiary_ids' => $excludeIds,
             'voucher_id' => (int) $voucher->id,
             'already_done' => false,
             'message' => 'تبدیل شد — '.count($plan['invoice_ids']).' فاکتور / '.$plan['total'].' به سرمایه ۳۱۱',
         ];
     }
 
-    public static function supplierApOpen(int $atelierId): float
-    {
-        return round((float) DB::table('document_payments as dp')
+    /**
+     * @param  array<int, int>  $excludeBeneficiaryIds
+     */
+    public static function supplierApOpen(
+        int $atelierId,
+        array $excludeBeneficiaryIds = [],
+        bool $onlyExcluded = false
+    ): float {
+        $q = DB::table('document_payments as dp')
             ->join('invoices as i', 'i.id', '=', 'dp.invoice_id')
             ->where('i.atelier_id', $atelierId)
             ->where('dp.method', DocumentPaymentService::METHOD_CREDIT)
-            ->where('dp.settled', false)
-            ->sum('dp.amount'), 2);
+            ->where('dp.settled', false);
+
+        if ($excludeBeneficiaryIds !== []) {
+            if ($onlyExcluded) {
+                $q->whereIn('i.beneficiary_id', $excludeBeneficiaryIds);
+            } else {
+                $q->where(function ($inner) use ($excludeBeneficiaryIds) {
+                    $inner->whereNull('i.beneficiary_id')
+                        ->orWhereNotIn('i.beneficiary_id', $excludeBeneficiaryIds);
+                });
+            }
+        } elseif ($onlyExcluded) {
+            return 0.0;
+        }
+
+        return round((float) $q->sum('dp.amount'), 2);
     }
 
     /**
+     * @param  array<int, int>  $excludeBeneficiaryIds
+     * @param  array<int, string>  $excludePhones
+     * @return array<int, int>
+     */
+    protected static function resolveExcludedBeneficiaryIds(
+        int $atelierId,
+        array $excludeBeneficiaryIds,
+        array $excludePhones
+    ): array {
+        $ids = [];
+        foreach ($excludeBeneficiaryIds as $id) {
+            $id = (int) $id;
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        $phones = array_values(array_filter(array_map(
+            static fn ($p) => preg_replace('/\D+/', '', (string) $p) ?: '',
+            $excludePhones
+        )));
+        if ($phones !== [] && Schema::hasTable('user_shiksho')) {
+            $found = DB::table('user_shiksho')
+                ->where('atelier_id', $atelierId)
+                ->where(function ($q) use ($phones) {
+                    foreach ($phones as $phone) {
+                        $q->orWhereRaw(
+                            "REPLACE(REPLACE(REPLACE(COALESCE(phone,''), ' ', ''), '-', ''), '+', '') LIKE ?",
+                            ['%'.$phone]
+                        );
+                    }
+                })
+                ->pluck('id');
+            foreach ($found as $id) {
+                $ids[(int) $id] = (int) $id;
+            }
+        }
+
+        return array_values($ids);
+    }
+
+    /**
+     * @param  array<int, int>  $excludeBeneficiaryIds
      * @return array{total: float, invoice_ids: array<int>, rows: array<int, array{payment: DocumentPayment, take: float}>}
      */
-    protected static function planPayments(int $atelierId, float $maxAmount): array
-    {
+    protected static function planPayments(
+        int $atelierId,
+        float $maxAmount,
+        array $excludeBeneficiaryIds = []
+    ): array {
         if ($maxAmount < 0.01) {
             return ['total' => 0.0, 'invoice_ids' => [], 'rows' => []];
+        }
+
+        $invoiceIdsQuery = DB::table('invoices')
+            ->where('atelier_id', $atelierId)
+            ->select('id');
+        if ($excludeBeneficiaryIds !== []) {
+            $invoiceIdsQuery->where(function ($q) use ($excludeBeneficiaryIds) {
+                $q->whereNull('beneficiary_id')
+                    ->orWhereNotIn('beneficiary_id', $excludeBeneficiaryIds);
+            });
         }
 
         $payments = DocumentPayment::query()
@@ -201,9 +294,7 @@ class AccountingInvoiceCreditCapitalService
             ->where('method', DocumentPaymentService::METHOD_CREDIT)
             ->where('settled', false)
             ->whereNotNull('invoice_id')
-            ->whereIn('invoice_id', function ($q) use ($atelierId) {
-                $q->select('id')->from('invoices')->where('atelier_id', $atelierId);
-            })
+            ->whereIn('invoice_id', $invoiceIdsQuery)
             ->orderBy('invoice_id')
             ->orderBy('sort_order')
             ->orderBy('id')
