@@ -61,7 +61,8 @@ class BeneficiaryController extends Controller
         $query->select('user_shiksho.*')
             ->selectRaw($purchasedSql.' as purchased_total')
             ->selectRaw($unpaidSql.' as unpaid_total')
-            ->selectRaw($this->sumCoalesceSql($invoiceAgg, $expenseAgg, 'paid').' as paid_total')
+            // paid = purchased − unpaid روی مبلغ قابل‌پرداخت؛ نه SUM جدا روی amount بدون VAT
+            ->selectRaw('GREATEST(0, '.$purchasedSql.' - '.$unpaidSql.') as paid_total')
             ->selectRaw(($invoiceAgg ? 'COALESCE(inv_agg.total, 0)' : '0').' as invoice_total')
             ->selectRaw(($expenseAgg ? 'COALESCE(exp_agg.total, 0)' : '0').' as expense_total')
             ->selectRaw(($invoiceAgg ? 'COALESCE(inv_agg.doc_count, 0)' : '0').' as invoice_count')
@@ -82,7 +83,7 @@ class BeneficiaryController extends Controller
             ShopBeneficiaryService::hideSensitive($user);
             $user->purchased_total = round((float) $user->purchased_total, 2);
             $user->unpaid_total = round((float) $user->unpaid_total, 2);
-            $user->paid_total = round((float) $user->paid_total, 2);
+            $user->paid_total = round(max(0, (float) $user->paid_total), 2);
             $user->invoice_total = round((float) $user->invoice_total, 2);
             $user->expense_total = round((float) $user->expense_total, 2);
             $user->invoice_count = (int) $user->invoice_count;
@@ -191,18 +192,52 @@ class BeneficiaryController extends Controller
             return null;
         }
 
+        $payable = ShopBeneficiaryService::documentPayableSql($table);
         $unpaid = Schema::hasColumn($table, 'payment_status')
-            ? 'SUM(CASE WHEN payment_status = \'unpaid\' THEN amount ELSE 0 END)'
+            ? 'SUM(CASE WHEN payment_status IN (\'unpaid\', \'partial\') THEN '.$payable.' ELSE 0 END)'
             : '0';
-        $paid = Schema::hasColumn($table, 'payment_status')
-            ? 'SUM(CASE WHEN payment_status = \'unpaid\' THEN 0 ELSE amount END)'
-            : 'SUM(amount)';
+
+        // اگر document_payments باشد، بدهی را از نسیهٔ settle‌نشده می‌گیریم (شامل VAT)
+        // و برای اسناد unpaid بدون ردیف پرداخت، مبلغ قابل‌پرداخت را جمع می‌کنیم.
+        if (Schema::hasColumn($table, 'payment_status') && Schema::hasTable('document_payments')) {
+            $fk = $table === 'expenses' ? 'expense_id' : 'invoice_id';
+            $creditUnpaid = DB::table('document_payments as dp')
+                ->join($table.' as d', 'd.id', '=', 'dp.'.$fk)
+                ->where('d.atelier_id', $atelierId)
+                ->whereNotNull('d.beneficiary_id')
+                ->where('dp.method', DocumentPaymentService::METHOD_CREDIT)
+                ->where('dp.settled', false)
+                ->groupBy('d.beneficiary_id')
+                ->select('d.beneficiary_id')
+                ->selectRaw('SUM(dp.amount) as credit_unpaid');
+
+            $legacyUnpaid = DB::table($table.' as d')
+                ->where('d.atelier_id', $atelierId)
+                ->whereNotNull('d.beneficiary_id')
+                ->where('d.payment_status', DocumentPaymentService::STATUS_UNPAID)
+                ->whereNotIn('d.id', function ($q) use ($fk) {
+                    $q->select($fk)->from('document_payments')->whereNotNull($fk);
+                })
+                ->groupBy('d.beneficiary_id')
+                ->select('d.beneficiary_id')
+                ->selectRaw('SUM('.ShopBeneficiaryService::documentPayableSql($table, 'd').') as legacy_unpaid');
+
+            return DB::table($table.' as d')
+                ->leftJoinSub($creditUnpaid, 'cu', 'cu.beneficiary_id', '=', 'd.beneficiary_id')
+                ->leftJoinSub($legacyUnpaid, 'lu', 'lu.beneficiary_id', '=', 'd.beneficiary_id')
+                ->where('d.atelier_id', $atelierId)
+                ->whereNotNull('d.beneficiary_id')
+                ->groupBy('d.beneficiary_id')
+                ->select('d.beneficiary_id')
+                ->selectRaw('SUM('.ShopBeneficiaryService::documentPayableSql($table, 'd').') as total')
+                ->selectRaw('COALESCE(MAX(cu.credit_unpaid), 0) + COALESCE(MAX(lu.legacy_unpaid), 0) as unpaid')
+                ->selectRaw('COUNT(*) as doc_count');
+        }
 
         return DB::table($table)
             ->select('beneficiary_id')
-            ->selectRaw('SUM(amount) as total')
+            ->selectRaw('SUM('.$payable.') as total')
             ->selectRaw($unpaid.' as unpaid')
-            ->selectRaw($paid.' as paid')
             ->selectRaw('COUNT(*) as doc_count')
             ->where('atelier_id', $atelierId)
             ->whereNotNull('beneficiary_id')

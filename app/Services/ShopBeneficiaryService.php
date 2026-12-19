@@ -141,11 +141,14 @@ class ShopBeneficiaryService
 
         $purchased = round($invoices['total'] + $expenses['total'], 2);
         $unpaid = round($invoices['unpaid'] + $expenses['unpaid'], 2);
+        // purchased و unpaid هر دو روی مبلغ قابل‌پرداخت (پایه+VAT−تخفیف) هستند؛
+        // قبلاً purchased فقط amount بود و با نسیهٔ شامل VAT، paid منفی می‌شد.
+        $paid = round(max(0, $purchased - $unpaid), 2);
         $advanceAvailable = BeneficiaryAdvanceService::availableBalance($atelierId, $id);
 
         return [
             'purchased_total' => $purchased,
-            'paid_total' => round($purchased - $unpaid, 2),
+            'paid_total' => $paid,
             'unpaid_total' => $unpaid,
             'advance_available' => $advanceAvailable,
             'invoice_total' => $invoices['total'],
@@ -169,7 +172,13 @@ class ShopBeneficiaryService
         }
 
         $base = $query->where('atelier_id', $atelierId)->where('beneficiary_id', $beneficiaryId);
-        $total = round((float) (clone $base)->sum('amount'), 2);
+        $payableSql = self::documentPayableSql($table);
+        $sumPayable = static function (Builder $q) use ($payableSql): float {
+            return round((float) $q->toBase()
+                ->selectRaw("COALESCE(SUM({$payableSql}), 0) as payable_sum")
+                ->value('payable_sum'), 2);
+        };
+        $total = $sumPayable(clone $base);
         $count = (int) (clone $base)->count();
 
         if (! Schema::hasColumn($table, 'payment_status')) {
@@ -186,7 +195,7 @@ class ShopBeneficiaryService
             DocumentPaymentService::STATUS_PARTIAL,
         ]);
 
-        $unpaid = round((float) (clone $unpaidQuery)->sum('amount'), 2);
+        $unpaid = $sumPayable(clone $unpaidQuery);
         if (Schema::hasTable('document_payments')) {
             $fk = $table === 'expenses' ? 'expense_id' : 'invoice_id';
             $creditUnpaid = (float) DocumentPayment::query()
@@ -194,11 +203,12 @@ class ShopBeneficiaryService
                 ->where('settled', false)
                 ->whereIn($fk, (clone $base)->select('id'))
                 ->sum('amount');
-            $fullUnpaid = (float) (clone $base)->where('payment_status', DocumentPaymentService::STATUS_UNPAID)
-                ->whereNotIn('id', function ($q) use ($fk) {
-                    $q->select($fk)->from('document_payments')->whereNotNull($fk);
-                })
-                ->sum('amount');
+            $fullUnpaid = $sumPayable(
+                (clone $base)->where('payment_status', DocumentPaymentService::STATUS_UNPAID)
+                    ->whereNotIn('id', function ($q) use ($fk) {
+                        $q->select($fk)->from('document_payments')->whereNotNull($fk);
+                    })
+            );
             $unpaid = round($creditUnpaid + $fullUnpaid, 2);
         }
 
@@ -208,5 +218,22 @@ class ShopBeneficiaryService
             'count' => $count,
             'unpaid_count' => (int) (clone $unpaidQuery)->count(),
         ];
+    }
+
+    /**
+     * مبلغ قابل‌پرداخت یک ردیف سند در SQL (هم‌تراز PurchaseVatService::payableAmount).
+     */
+    public static function documentPayableSql(string $table, string $alias = ''): string
+    {
+        $prefix = $alias !== '' ? rtrim($alias, '.').'.' : '';
+        $expr = $prefix.'amount';
+        if (PurchaseVatService::columnsReady($table)) {
+            $expr = "({$prefix}amount + COALESCE({$prefix}vat_amount, 0))";
+        }
+        if ($table === 'invoices' && Schema::hasColumn('invoices', 'discount_amount')) {
+            $expr = "({$expr} - COALESCE({$prefix}discount_amount, 0))";
+        }
+
+        return "GREATEST(0, {$expr})";
     }
 }
