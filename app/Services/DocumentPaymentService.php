@@ -444,7 +444,7 @@ class DocumentPaymentService
             if ($remaining <= 0.001) {
                 throw new RuntimeException('بدهی نسیه برای این سند باقی نمانده است.');
             }
-            $pay = $amount === null ? $remaining : round($amount, 2);
+            $pay = $amount === null ? $remaining : round((float) $amount, 2);
             if ($pay <= 0 || $pay - $remaining > 0.001) {
                 throw new RuntimeException('مبلغ تسویه نامعتبر است. باقی‌مانده نسیه: '.number_format($remaining));
             }
