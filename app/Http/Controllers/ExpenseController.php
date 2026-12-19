@@ -625,10 +625,8 @@ class ExpenseController extends Controller
 
         ChartOfAccountsSeeder::ensureForAtelier($atelierId);
 
-        $query = Expense::where('atelier_id', $atelierId)
-            ->where(function ($q) {
-                $q->whereNull('type')->orWhere('type', 'جاری');
-            });
+        // همهٔ انواع هزینه (جاری + سرمایه)؛ سرمایه زیر CODE_CAPEX در درخت می‌آید
+        $query = Expense::where('atelier_id', $atelierId);
         $query = CustomerCreditExpenseService::excludeFromTotals($query);
 
         if (! $request->has('filter')) {
@@ -834,7 +832,7 @@ class ExpenseController extends Controller
             'meta' => [
                 'atelier_id' => $atelierId,
                 'filter' => $request->input('filter', 'month'),
-                'type' => 'جاری',
+                'type' => 'all',
                 'accounting_ready' => true,
             ],
         ], 200);
