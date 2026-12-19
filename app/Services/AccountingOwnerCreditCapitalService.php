@@ -52,7 +52,8 @@ class AccountingOwnerCreditCapitalService
 
         ChartOfAccountsSeeder::ensureForAtelier($atelierId);
 
-        $sourceId = self::SOURCE_ID_BASE + ($atelierId % 100000);
+        // هر دسته ثبت‌کننده source_id جدا دارد تا تبدیل اکسل جلوی دسته‌های بعدی را نگیرد.
+        $sourceId = self::sourceIdFor($atelierId, $userNames);
         $existing = AccountingVoucherService::findPosted(
             $atelierId,
             self::SOURCE_TYPE,
@@ -185,5 +186,25 @@ class AccountingOwnerCreditCapitalService
             'already_done' => false,
             'message' => "تبدیل شد — {$expenses->count()} هزینه / {$total} به سرمایه ۳۱۱",
         ];
+    }
+
+    /**
+     * @param  array<int, string>  $userNames
+     */
+    public static function sourceIdFor(int $atelierId, array $userNames): int
+    {
+        $sorted = array_values($userNames);
+        sort($sorted, SORT_STRING);
+
+        // دستهٔ اولیه اکسل همان source_id قبلی را نگه می‌دارد (idempotent با سند 15584)
+        $excel = ['واردات اکسل شخصی', 'واردات اکسل لیست هزینه‌ها'];
+        sort($excel, SORT_STRING);
+        if ($sorted === $excel) {
+            return self::SOURCE_ID_BASE + ($atelierId % 100000);
+        }
+
+        $digest = (int) sprintf('%u', crc32(implode("\n", $sorted)));
+
+        return self::SOURCE_ID_BASE + 100000 + ($digest % 80000);
     }
 }
