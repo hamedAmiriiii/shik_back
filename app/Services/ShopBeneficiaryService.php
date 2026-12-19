@@ -74,13 +74,23 @@ class ShopBeneficiaryService
         $invoices = 0;
 
         if (self::supports('expenses')) {
-            $expenses = DB::table('expenses')
+            $expensesQ = DB::table('expenses')
                 ->where('atelier_id', $atelierId)
-                ->whereNull('beneficiary_id')
-                ->update([
-                    'beneficiary_id' => $id,
-                    'updated_at' => now(),
-                ]);
+                ->whereNull('beneficiary_id');
+            if (Schema::hasColumn('expenses', 'credit_source')) {
+                $expensesQ->where(function ($q) {
+                    $q->whereNull('credit_source')
+                        ->orWhereNotIn('credit_source', [
+                            CustomerCreditExpenseService::SOURCE_LOYALTY,
+                            CustomerCreditExpenseService::SOURCE_RETURN,
+                            CustomerCreditExpenseService::SOURCE_MANUAL,
+                        ]);
+                });
+            }
+            $expenses = $expensesQ->update([
+                'beneficiary_id' => $id,
+                'updated_at' => now(),
+            ]);
         }
 
         if (self::supports('invoices')) {
@@ -122,6 +132,7 @@ class ShopBeneficiaryService
 
     /**
      * اگر beneficiary خالی باشد، به «بستانکار نامشخص» وصل می‌کند.
+     * هزینه‌های اعتبار مشتری (loyalty) بدهی بستانکار نیستند و وصل نمی‌شوند.
      */
     public static function assignUnknownIfEmpty(Model $model): void
     {
@@ -132,6 +143,9 @@ class ShopBeneficiaryService
         if ($model->getAttribute('beneficiary_id')) {
             return;
         }
+        if ($table === 'expenses' && self::isCustomerCreditMirror($model)) {
+            return;
+        }
         $atelierId = (int) ($model->getAttribute('atelier_id') ?? 0);
         if ($atelierId <= 0) {
             return;
@@ -140,6 +154,20 @@ class ShopBeneficiaryService
         if ($unknown) {
             $model->setAttribute('beneficiary_id', (int) $unknown->id);
         }
+    }
+
+    public static function isCustomerCreditMirror(Model $model): bool
+    {
+        if ($model->getTable() !== 'expenses' || ! Schema::hasColumn('expenses', 'credit_source')) {
+            return false;
+        }
+        $source = trim((string) ($model->getAttribute('credit_source') ?? ''));
+
+        return in_array($source, [
+            CustomerCreditExpenseService::SOURCE_LOYALTY,
+            CustomerCreditExpenseService::SOURCE_RETURN,
+            CustomerCreditExpenseService::SOURCE_MANUAL,
+        ], true);
     }
 
     /**
@@ -299,6 +327,17 @@ class ShopBeneficiaryService
         }
 
         $base = $query->where('atelier_id', $atelierId)->where('beneficiary_id', $beneficiaryId);
+        // آینهٔ اعتبار مشتری در جمع بستانکار شمرده نشود
+        if ($table === 'expenses' && Schema::hasColumn('expenses', 'credit_source')) {
+            $base->where(function ($q) {
+                $q->whereNull('credit_source')
+                    ->orWhereNotIn('credit_source', [
+                        CustomerCreditExpenseService::SOURCE_LOYALTY,
+                        CustomerCreditExpenseService::SOURCE_RETURN,
+                        CustomerCreditExpenseService::SOURCE_MANUAL,
+                    ]);
+            });
+        }
         $payableSql = self::documentPayableSql($table);
         $sumPayable = static function (Builder $q) use ($payableSql): float {
             return round((float) $q->toBase()

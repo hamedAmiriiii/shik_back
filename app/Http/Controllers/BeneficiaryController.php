@@ -200,6 +200,21 @@ class BeneficiaryController extends Controller
             ? 'SUM(CASE WHEN payment_status IN (\'unpaid\', \'partial\') THEN '.$payable.' ELSE 0 END)'
             : '0';
 
+        $excludeLoyalty = static function ($q, string $alias = '') use ($table) {
+            if ($table !== 'expenses' || ! Schema::hasColumn('expenses', 'credit_source')) {
+                return;
+            }
+            $col = $alias !== '' ? $alias.'.credit_source' : 'credit_source';
+            $q->where(function ($inner) use ($col) {
+                $inner->whereNull($col)
+                    ->orWhereNotIn($col, [
+                        \App\Services\CustomerCreditExpenseService::SOURCE_LOYALTY,
+                        \App\Services\CustomerCreditExpenseService::SOURCE_RETURN,
+                        \App\Services\CustomerCreditExpenseService::SOURCE_MANUAL,
+                    ]);
+            });
+        };
+
         // اگر document_payments باشد، بدهی را از نسیهٔ settle‌نشده می‌گیریم (شامل VAT)
         // و برای اسناد unpaid بدون ردیف پرداخت، مبلغ قابل‌پرداخت را جمع می‌کنیم.
         if (Schema::hasColumn($table, 'payment_status') && Schema::hasTable('document_payments')) {
@@ -209,7 +224,9 @@ class BeneficiaryController extends Controller
                 ->where('d.atelier_id', $atelierId)
                 ->whereNotNull('d.beneficiary_id')
                 ->where('dp.method', DocumentPaymentService::METHOD_CREDIT)
-                ->where('dp.settled', false)
+                ->where('dp.settled', false);
+            $excludeLoyalty($creditUnpaid, 'd');
+            $creditUnpaid = $creditUnpaid
                 ->groupBy('d.beneficiary_id')
                 ->select('d.beneficiary_id')
                 ->selectRaw('SUM(dp.amount) as credit_unpaid');
@@ -220,16 +237,21 @@ class BeneficiaryController extends Controller
                 ->where('d.payment_status', DocumentPaymentService::STATUS_UNPAID)
                 ->whereNotIn('d.id', function ($q) use ($fk) {
                     $q->select($fk)->from('document_payments')->whereNotNull($fk);
-                })
+                });
+            $excludeLoyalty($legacyUnpaid, 'd');
+            $legacyUnpaid = $legacyUnpaid
                 ->groupBy('d.beneficiary_id')
                 ->select('d.beneficiary_id')
                 ->selectRaw('SUM('.ShopBeneficiaryService::documentPayableSql($table, 'd').') as legacy_unpaid');
 
-            return DB::table($table.' as d')
+            $main = DB::table($table.' as d')
                 ->leftJoinSub($creditUnpaid, 'cu', 'cu.beneficiary_id', '=', 'd.beneficiary_id')
                 ->leftJoinSub($legacyUnpaid, 'lu', 'lu.beneficiary_id', '=', 'd.beneficiary_id')
                 ->where('d.atelier_id', $atelierId)
-                ->whereNotNull('d.beneficiary_id')
+                ->whereNotNull('d.beneficiary_id');
+            $excludeLoyalty($main, 'd');
+
+            return $main
                 ->groupBy('d.beneficiary_id')
                 ->select('d.beneficiary_id')
                 ->selectRaw('SUM('.ShopBeneficiaryService::documentPayableSql($table, 'd').') as total')
@@ -237,14 +259,16 @@ class BeneficiaryController extends Controller
                 ->selectRaw('COUNT(*) as doc_count');
         }
 
-        return DB::table($table)
+        $plain = DB::table($table)
             ->select('beneficiary_id')
             ->selectRaw('SUM('.$payable.') as total')
             ->selectRaw($unpaid.' as unpaid')
             ->selectRaw('COUNT(*) as doc_count')
             ->where('atelier_id', $atelierId)
-            ->whereNotNull('beneficiary_id')
-            ->groupBy('beneficiary_id');
+            ->whereNotNull('beneficiary_id');
+        $excludeLoyalty($plain);
+
+        return $plain->groupBy('beneficiary_id');
     }
 
     protected function sumCoalesceSql($invoiceAgg, $expenseAgg, string $column): string

@@ -240,8 +240,11 @@ class CustomerCreditExpenseService
         ];
 
         if (Schema::hasColumn('expenses', 'payment_method')) {
-            $payload['payment_method'] = DocumentPaymentService::METHOD_CREDIT;
-            $payload['payment_status'] = DocumentPaymentService::STATUS_UNPAID;
+            // آینهٔ اعتبار مشتری است، نه بدهی تأمین‌کننده — paid بدون حساب مغازه
+            // تا در بستانکاران به‌عنوان نسیه باز دیده نشود.
+            $payload['payment_method'] = DocumentPaymentService::METHOD_ACCOUNT;
+            $payload['payment_status'] = DocumentPaymentService::STATUS_PAID;
+            $payload['paid_at'] = now();
             $payload['shop_account_id'] = null;
         }
 
