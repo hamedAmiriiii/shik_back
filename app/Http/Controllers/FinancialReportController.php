@@ -463,12 +463,43 @@ class FinancialReportController extends Controller
     }
 
     /**
-     * گزارش شکاف سرمایه: فاکتور خرید در برابر فروش قابل‌استفاده، پرداخت از مغازه و بدهی بستانکاران.
+     * گزارش شکاف / سرمایه اولیه:
+     * هزینه + فاکتور − فروش قابل‌استفاده، به‌همراه سرمایه دفتر ۳۱۱ و بدهی باز بستانکاران.
      * GET /api/financial-report/capital-gap
+     * query: scope=all|month , jalali_year, jalali_month
      */
     public function capitalGap(Request $request)
     {
         $atelierId = $this->shopAtelierIdOrAbort($request);
+
+        $scope = (string) $request->input('scope', 'all');
+        if (! in_array($scope, ['all', 'month'], true)) {
+            $scope = 'all';
+        }
+
+        $from = null;
+        $to = null;
+        $jalaliYear = null;
+        $jalaliMonth = null;
+        $periodLabel = 'کل دوره';
+
+        if ($scope === 'month') {
+            $nowJ = Jalalian::now();
+            $jalaliYear = (int) $request->input('jalali_year', $nowJ->getYear());
+            $jalaliMonth = (int) $request->input('jalali_month', $nowJ->getMonth());
+            if ($jalaliYear < 1300 || $jalaliYear > 1600 || $jalaliMonth < 1 || $jalaliMonth > 12) {
+                return response()->json(['message' => 'سال/ماه شمسی نامعتبر است.'], 422);
+            }
+            try {
+                $monthStartJalali = new Jalalian($jalaliYear, $jalaliMonth, 1, 0, 0, 0);
+                $days = (int) $monthStartJalali->getMonthDays();
+                $from = $monthStartJalali->toCarbon();
+                $to = (new Jalalian($jalaliYear, $jalaliMonth, $days, 23, 59, 59))->toCarbon();
+            } catch (\Throwable $e) {
+                return response()->json(['message' => 'بازه ماه شمسی نامعتبر است.'], 422);
+            }
+            $periodLabel = $this->getMonthName($jalaliMonth).' '.$jalaliYear;
+        }
 
         $hasVat = Schema::hasColumn('invoices', 'vat_amount');
         $hasDiscount = Schema::hasColumn('invoices', 'discount_amount');
@@ -477,51 +508,146 @@ class FinancialReportController extends Controller
             .($hasDiscount ? ' - COALESCE(discount_amount, 0)' : '')
             .')';
 
-        $invoicesPayable = (float) DB::table('invoices')
-            ->where('atelier_id', $atelierId)
+        $expenseBase = DB::table('expenses')->where('atelier_id', $atelierId);
+        if (Schema::hasColumn('expenses', 'credit_source')) {
+            $expenseBase->where(function ($q) {
+                $q->whereNull('credit_source')
+                    ->orWhereNotIn('credit_source', [
+                        CustomerCreditExpenseService::SOURCE_LOYALTY,
+                        CustomerCreditExpenseService::SOURCE_RETURN,
+                        CustomerCreditExpenseService::SOURCE_MANUAL,
+                    ]);
+            });
+        }
+        if ($from && $to && Schema::hasColumn('expenses', 'date')) {
+            $expenseBase->whereDate('date', '>=', $from->toDateString())
+                ->whereDate('date', '<=', $to->toDateString());
+        }
+
+        $expensesCurrent = 0.0;
+        $expensesCapital = 0.0;
+        if (Schema::hasColumn('expenses', 'type')) {
+            $expensesCurrent = (float) (clone $expenseBase)->where('type', 'جاری')->sum('amount');
+            $expensesCapital = (float) (clone $expenseBase)->where('type', 'سرمایه')->sum('amount');
+        }
+        $expensesTotal = (float) (clone $expenseBase)->sum('amount');
+
+        $invoiceBase = DB::table('invoices')->where('atelier_id', $atelierId);
+        if ($from && $to && Schema::hasColumn('invoices', 'date')) {
+            $invoiceBase->whereDate('date', '>=', $from->toDateString())
+                ->whereDate('date', '<=', $to->toDateString());
+        }
+        $invoicesPayable = (float) (clone $invoiceBase)
             ->selectRaw("COALESCE(SUM({$invoicePayableExpr}), 0) as total")
             ->value('total');
+
+        $spendTotal = round($expensesTotal + $invoicesPayable, 2);
+
+        $purchaseBase = Purchase::forAtelier($atelierId);
+        if ($from && $to) {
+            $purchaseBase->where('created_at', '>=', $from)->where('created_at', '<=', $to);
+        }
+        $salesGross = (float) (clone $purchaseBase)->sum('total_amount');
+        $creditUsed = (float) (clone $purchaseBase)->sum('credit_used');
+
+        $customerDebtUncollected = $this->sumOpenCustomerDebt(
+            $atelierId,
+            $from?->toDateTimeString(),
+            $to?->toDateTimeString()
+        );
+        $salesUsable = max(0, $salesGross - $creditUsed - $customerDebtUncollected);
+        $initialCapitalApprox = round($spendTotal - $salesUsable, 2);
+        // سازگاری با فیلد قبلی صفحه
+        $capitalGap = round($invoicesPayable - $salesUsable, 2);
 
         $invoicesPaidFromShop = 0.0;
         $supplierApOpen = 0.0;
         if (Schema::hasTable('document_payments')) {
-            $invoicesPaidFromShop = (float) DB::table('document_payments as dp')
+            $paidQ = DB::table('document_payments as dp')
                 ->join('invoices as i', 'i.id', '=', 'dp.invoice_id')
                 ->where('i.atelier_id', $atelierId)
                 ->where('dp.settled', true)
-                ->whereNotNull('dp.shop_account_id')
-                ->sum('dp.amount');
-
-            $supplierApOpen = (float) DB::table('document_payments as dp')
+                ->whereNotNull('dp.shop_account_id');
+            $openQ = DB::table('document_payments as dp')
                 ->join('invoices as i', 'i.id', '=', 'dp.invoice_id')
                 ->where('i.atelier_id', $atelierId)
                 ->where('dp.method', DocumentPaymentService::METHOD_CREDIT)
-                ->where('dp.settled', false)
-                ->sum('dp.amount');
+                ->where('dp.settled', false);
+            if ($from && $to && Schema::hasColumn('invoices', 'date')) {
+                $paidQ->whereDate('i.date', '>=', $from->toDateString())
+                    ->whereDate('i.date', '<=', $to->toDateString());
+                $openQ->whereDate('i.date', '>=', $from->toDateString())
+                    ->whereDate('i.date', '<=', $to->toDateString());
+            }
+            $invoicesPaidFromShop = (float) $paidQ->sum('dp.amount');
+            $supplierApOpen = (float) $openQ->sum('dp.amount');
         }
 
-        $salesGross = (float) Purchase::forAtelier($atelierId)->sum('total_amount');
-        $creditUsed = (float) Purchase::forAtelier($atelierId)->sum('credit_used');
+        $equity311 = 0.0;
+        if (Schema::hasTable('accounting_lines')
+            && Schema::hasTable('accounting_vouchers')
+            && Schema::hasTable('accounting_accounts')) {
+            $eq = DB::table('accounting_lines as l')
+                ->join('accounting_vouchers as v', 'v.id', '=', 'l.voucher_id')
+                ->join('accounting_accounts as a', 'a.id', '=', 'l.account_id')
+                ->where('v.atelier_id', $atelierId)
+                ->where('a.atelier_id', $atelierId)
+                ->where(function ($q) {
+                    $q->where('a.code', '311')->orWhere('a.code', 'like', '311%');
+                });
+            if ($from && $to && Schema::hasColumn('accounting_vouchers', 'date')) {
+                $eq->whereDate('v.date', '>=', $from->toDateString())
+                    ->whereDate('v.date', '<=', $to->toDateString());
+            }
+            $equity311 = (float) $eq->selectRaw('COALESCE(SUM(l.credit - l.debit), 0) as bal')->value('bal');
+        }
 
-        $customerDebtUncollected = $this->sumOpenCustomerDebt($atelierId);
-        $salesUsable = max(0, $salesGross - $creditUsed - $customerDebtUncollected);
-        $capitalGap = $invoicesPayable - $salesUsable;
+        $rows = [
+            ['index' => 1, 'key' => 'expenses_current', 'label' => 'هزینه‌های جاری', 'amount' => round($expensesCurrent, 0), 'strong' => false, 'muted' => false],
+            ['index' => 2, 'key' => 'expenses_capital', 'label' => 'هزینه‌های سرمایه', 'amount' => round($expensesCapital, 0), 'strong' => false, 'muted' => false],
+            ['index' => 3, 'key' => 'expenses_total', 'label' => 'جمع هزینه‌ها', 'amount' => round($expensesTotal, 0), 'strong' => true, 'muted' => false],
+            ['index' => 4, 'key' => 'invoices_payable', 'label' => 'فاکتور خرید (با VAT)', 'amount' => round($invoicesPayable, 0), 'strong' => false, 'muted' => false],
+            ['index' => 5, 'key' => 'spend_total', 'label' => 'جمع کل خرج (هزینه + فاکتور)', 'amount' => round($spendTotal, 0), 'strong' => true, 'muted' => false],
+            ['index' => 6, 'key' => 'sales_total', 'label' => 'فروش کل', 'amount' => round($salesGross, 0), 'strong' => false, 'muted' => false],
+            ['index' => 7, 'key' => 'credit_used', 'label' => '− اعتبار مصرف‌شده', 'amount' => round($creditUsed, 0), 'strong' => false, 'muted' => true],
+            ['index' => 8, 'key' => 'customer_debt_uncollected', 'label' => '− نسیه مشتری باز', 'amount' => round($customerDebtUncollected, 0), 'strong' => false, 'muted' => true],
+            ['index' => 9, 'key' => 'sales_usable', 'label' => 'فروش قابل‌استفاده', 'amount' => round($salesUsable, 0), 'strong' => true, 'muted' => false, 'accent' => true],
+            ['index' => 10, 'key' => 'initial_capital_approx', 'label' => 'سرمایه تقریبی (خرج − فروش)', 'amount' => round($initialCapitalApprox, 0), 'strong' => true, 'muted' => false],
+            ['index' => 11, 'key' => 'equity_311', 'label' => 'سرمایه ثبت‌شده دفتر (۳۱۱)', 'amount' => round($equity311, 0), 'strong' => true, 'muted' => false],
+            ['index' => 12, 'key' => 'supplier_ap_open', 'label' => 'بدهی واقعی باز بستانکاران', 'amount' => round($supplierApOpen, 0), 'strong' => false, 'muted' => false],
+        ];
 
         return response([
+            'expenses_current' => round($expensesCurrent, 0),
+            'expenses_capital' => round($expensesCapital, 0),
+            'expenses_total' => round($expensesTotal, 0),
             'invoices_payable' => round($invoicesPayable, 0),
+            'spend_total' => round($spendTotal, 0),
             'sales_total' => round($salesGross, 0),
             'credit_used' => round($creditUsed, 0),
             'customer_debt_uncollected' => round($customerDebtUncollected, 0),
             'sales_usable' => round($salesUsable, 0),
-            'capital_gap' => round($capitalGap, 0),
+            'initial_capital_approx' => round($initialCapitalApprox, 0),
+            'equity_311' => round($equity311, 0),
+            'capital_gap' => $capitalGap,
             'invoices_paid_from_shop' => round($invoicesPaidFromShop, 0),
             'supplier_ap_open' => round($supplierApOpen, 0),
+            'rows' => $rows,
             'meta' => [
                 'atelier_id' => $atelierId,
-                'scope' => 'all',
+                'scope' => $scope,
+                'period_label' => $periodLabel,
+                'jalali_year' => $jalaliYear,
+                'jalali_month' => $jalaliMonth,
+                'from' => $from ? Jalalian::fromCarbon($from)->format('Y-m-d') : null,
+                'to' => $to ? Jalalian::fromCarbon($to)->format('Y-m-d') : null,
                 'formula' => [
                     'sales_usable' => 'فروش کل − اعتبار − نسیه مشتری باز',
-                    'capital_gap' => 'کل فاکتور خرید − فروش قابل‌استفاده',
+                    'initial_capital_approx' => 'جمع خرج − فروش قابل‌استفاده',
+                    'capital_gap' => 'فاکتور خرید − فروش قابل‌استفاده',
+                    'equity_311' => $scope === 'month'
+                        ? 'گردش بستانکار−بدهکار حساب ۳۱۱ در ماه'
+                        : 'مانده حساب ۳۱۱ در دفتر',
                 ],
             ],
         ], 200);
@@ -529,13 +655,20 @@ class FinancialReportController extends Controller
 
     /**
      * مانده نسیهٔ مشتری روی فروش‌های payment_type=debt (منهای پرداخت‌های بعدی و تسویه).
+     * اگر from/to داده شود، فقط فروش‌های همان بازه (created_at).
      */
-    private function sumOpenCustomerDebt(int $atelierId): float
+    private function sumOpenCustomerDebt(int $atelierId, ?string $from = null, ?string $to = null): float
     {
-        $purchases = Purchase::forAtelier($atelierId)
+        $query = Purchase::forAtelier($atelierId)
             ->where('payment_type', 'debt')
-            ->where('total_amount', '>', 0)
-            ->get([
+            ->where('total_amount', '>', 0);
+        if ($from) {
+            $query->where('created_at', '>=', $from);
+        }
+        if ($to) {
+            $query->where('created_at', '<=', $to);
+        }
+        $purchases = $query->get([
                 'id',
                 'total_amount',
                 'discount_amount',
