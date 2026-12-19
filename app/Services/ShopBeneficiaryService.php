@@ -2,12 +2,14 @@
 
 namespace App\Services;
 
+use App\Models\Atelier;
 use App\Models\DocumentPayment;
 use App\Models\Expense;
 use App\Models\Invoice;
 use App\Models\UserShiksho;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -15,10 +17,129 @@ use Illuminate\Support\Facades\Schema;
  */
 class ShopBeneficiaryService
 {
+    /** ذینفع سیستمی برای اسناد بدون طرف‌حساب — در بستانکاران دیده می‌شود */
+    public const UNKNOWN_CREDITOR_NAME = 'بستانکار نامشخص';
+
+    public const UNKNOWN_CREDITOR_PHONE = '09000000099';
+
     public static function supports(string $table): bool
     {
         return Schema::hasTable('user_shiksho')
             && Schema::hasColumn($table, 'beneficiary_id');
+    }
+
+    /**
+     * ذینفع «بستانکار نامشخص» را برای فروشگاه می‌سازد/برمی‌گرداند.
+     */
+    public static function ensureUnknownCreditor(int $atelierId): ?UserShiksho
+    {
+        if ($atelierId <= 0 || ! Schema::hasTable('user_shiksho')) {
+            return null;
+        }
+
+        $user = UserShiksho::query()->firstOrCreate(
+            [
+                'atelier_id' => $atelierId,
+                'phone' => self::UNKNOWN_CREDITOR_PHONE,
+            ],
+            [
+                'name' => self::UNKNOWN_CREDITOR_NAME,
+                'credit' => 0,
+            ]
+        );
+
+        if (Schema::hasColumn('user_shiksho', 'name')
+            && trim((string) $user->name) !== self::UNKNOWN_CREDITOR_NAME) {
+            $user->name = self::UNKNOWN_CREDITOR_NAME;
+            $user->save();
+        }
+
+        return $user;
+    }
+
+    /**
+     * همهٔ فاکتور/هزینه‌های بدون ذینفع این فروشگاه را به «بستانکار نامشخص» وصل می‌کند.
+     *
+     * @return array{expenses: int, invoices: int, beneficiary_id: int}
+     */
+    public static function backfillNullBeneficiaries(int $atelierId): array
+    {
+        $unknown = self::ensureUnknownCreditor($atelierId);
+        if (! $unknown) {
+            return ['expenses' => 0, 'invoices' => 0, 'beneficiary_id' => 0];
+        }
+
+        $id = (int) $unknown->id;
+        $expenses = 0;
+        $invoices = 0;
+
+        if (self::supports('expenses')) {
+            $expenses = DB::table('expenses')
+                ->where('atelier_id', $atelierId)
+                ->whereNull('beneficiary_id')
+                ->update([
+                    'beneficiary_id' => $id,
+                    'updated_at' => now(),
+                ]);
+        }
+
+        if (self::supports('invoices')) {
+            $invoices = DB::table('invoices')
+                ->where('atelier_id', $atelierId)
+                ->whereNull('beneficiary_id')
+                ->update([
+                    'beneficiary_id' => $id,
+                    'updated_at' => now(),
+                ]);
+        }
+
+        return [
+            'expenses' => (int) $expenses,
+            'invoices' => (int) $invoices,
+            'beneficiary_id' => $id,
+        ];
+    }
+
+    /**
+     * برای همه فروشگاه‌ها ذینفع نامشخص را می‌سازد و ردیف‌های خالی را وصل می‌کند.
+     *
+     * @return array{ateliers: int}
+     */
+    public static function ensureUnknownCreditorForAllShops(): array
+    {
+        if (! Schema::hasTable('ateliers')) {
+            return ['ateliers' => 0];
+        }
+
+        $count = 0;
+        Atelier::query()->orderBy('id')->pluck('id')->each(function ($id) use (&$count) {
+            self::backfillNullBeneficiaries((int) $id);
+            $count++;
+        });
+
+        return ['ateliers' => $count];
+    }
+
+    /**
+     * اگر beneficiary خالی باشد، به «بستانکار نامشخص» وصل می‌کند.
+     */
+    public static function assignUnknownIfEmpty(Model $model): void
+    {
+        $table = $model->getTable();
+        if (! self::supports($table)) {
+            return;
+        }
+        if ($model->getAttribute('beneficiary_id')) {
+            return;
+        }
+        $atelierId = (int) ($model->getAttribute('atelier_id') ?? 0);
+        if ($atelierId <= 0) {
+            return;
+        }
+        $unknown = self::ensureUnknownCreditor($atelierId);
+        if ($unknown) {
+            $model->setAttribute('beneficiary_id', (int) $unknown->id);
+        }
     }
 
     /**
@@ -63,7 +184,11 @@ class ShopBeneficiaryService
         if (! $present) {
             if ($onlyIfPresent) {
                 unset($fields['beneficiary_id'], $fields['user_shiksho_id']);
+
+                return null;
             }
+            $unknown = self::ensureUnknownCreditor($atelierId);
+            $fields['beneficiary_id'] = $unknown ? (int) $unknown->id : null;
 
             return null;
         }
@@ -74,14 +199,16 @@ class ShopBeneficiaryService
         unset($fields['user_shiksho_id']);
 
         if ($raw === null || $raw === '' || $raw === false) {
-            $fields['beneficiary_id'] = null;
+            $unknown = self::ensureUnknownCreditor($atelierId);
+            $fields['beneficiary_id'] = $unknown ? (int) $unknown->id : null;
 
             return null;
         }
 
         $id = (int) $raw;
         if ($id <= 0) {
-            $fields['beneficiary_id'] = null;
+            $unknown = self::ensureUnknownCreditor($atelierId);
+            $fields['beneficiary_id'] = $unknown ? (int) $unknown->id : null;
 
             return null;
         }

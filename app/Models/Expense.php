@@ -11,6 +11,15 @@ class Expense extends Model
 {
     use HasFactory;
 
+    protected static function boot()
+    {
+        parent::boot();
+
+        static::saving(function (Expense $expense) {
+            \App\Services\ShopBeneficiaryService::assignUnknownIfEmpty($expense);
+        });
+    }
+
     protected $fillable = [
         'user_name', 'date', 'amount', 'vat_mode', 'vat_percent', 'vat_amount',
         'title', 'type', 'credit_source', 'credit_source_id',

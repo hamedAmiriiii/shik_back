@@ -28,6 +28,7 @@ class Atelier extends Model
             if (! $isOil) {
                 ShopAccount::ensureDefaultsForAtelier((int) $atelier->id);
                 ChartOfAccountsSeeder::ensureForAtelier((int) $atelier->id);
+                \App\Services\ShopBeneficiaryService::ensureUnknownCreditor((int) $atelier->id);
             }
 
             if ($atelier->shop_access_starts_at === null && $atelier->shop_access_ends_at === null) {

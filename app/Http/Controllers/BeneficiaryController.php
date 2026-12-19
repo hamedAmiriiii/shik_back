@@ -24,6 +24,9 @@ class BeneficiaryController extends Controller
         $this->assertCanViewBeneficiaries($request);
         $atelierId = $this->shopAtelierIdOrAbort($request);
 
+        // ذینفع سیستمی + وصل کردن فاکتور/هزینه‌های بدون ذینفع به «بستانکار نامشخص»
+        ShopBeneficiaryService::backfillNullBeneficiaries($atelierId);
+
         $query = UserShiksho::query()->where('atelier_id', $atelierId);
 
         $q = trim((string) $request->input('q', $request->input('search', '')));

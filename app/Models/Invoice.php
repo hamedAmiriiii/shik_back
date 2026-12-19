@@ -48,6 +48,10 @@ class Invoice extends Model
 
             $invoice->number = ((int) $query->lockForUpdate()->max('number')) + 1;
         });
+
+        static::saving(function (Invoice $invoice) {
+            \App\Services\ShopBeneficiaryService::assignUnknownIfEmpty($invoice);
+        });
     }
 
     protected $appends = [
