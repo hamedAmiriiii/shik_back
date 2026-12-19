@@ -6,6 +6,7 @@ use App\Console\Commands\AccountingFlowSelfTest;
 use App\Models\AccountingVoucher;
 use App\Services\AccountingExpenseSyncService;
 use App\Services\AccountingOpeningService;
+use App\Services\AccountingInvoiceCreditCapitalService;
 use App\Services\AccountingOwnerCreditCapitalService;
 use App\Services\AccountingShopCreditCashSettleService;
 use App\Services\AccountingOperationReversalService;
@@ -426,6 +427,40 @@ class AccountingVoucherController extends Controller
             $result = AccountingOwnerCreditCapitalService::convert(
                 $atelierId,
                 array_values($fields['user_names']),
+                (bool) ($fields['dry_run'] ?? false)
+            );
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response([
+            'ok' => true,
+            'message' => $result['message'],
+            'data' => $result,
+        ], 200);
+    }
+
+    /**
+     * نسیهٔ باز فاکتور خرید (پرداخت‌شده از سرمایه صاحب) را به ۳۱۱ منتقل می‌کند.
+     * POST /api/accounting/convert-invoice-credit-to-equity
+     * body: { dry_run?: bool, amount?: number }  — بدون amount = همه نسیه باز فاکتور
+     */
+    public function convertInvoiceCreditToEquity(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if (! AccountingVoucher::tablesReady()) {
+            return response()->json(['message' => 'جدول سند حسابداری وجود ندارد.'], 422);
+        }
+
+        $fields = $request->validate([
+            'dry_run' => 'sometimes|boolean',
+            'amount' => 'nullable|numeric|min:0.01',
+        ]);
+
+        try {
+            $result = AccountingInvoiceCreditCapitalService::convert(
+                $atelierId,
+                isset($fields['amount']) ? (float) $fields['amount'] : null,
                 (bool) ($fields['dry_run'] ?? false)
             );
         } catch (RuntimeException $e) {
