@@ -87,6 +87,37 @@ class InvoiceController extends Controller
         $searchDataModel = json_decode($request->input('searchFilterModel'));
         if ($searchDataModel) {
             $query->where(function ($q) use ($searchDataModel) {
+                $applyInvoiceNumber = function ($builder, string $raw): void {
+                    if (! Schema::hasColumn('invoices', 'number')) {
+                        return;
+                    }
+                    $normalized = strtr($raw, [
+                        '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+                        '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+                        '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+                        '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+                    ]);
+                    $digits = preg_replace('/\D+/', '', $normalized) ?? '';
+                    if ($digits === '') {
+                        return;
+                    }
+                    $num = (int) $digits;
+                    if ($num <= 0) {
+                        return;
+                    }
+                    $builder->orWhere('number', $num);
+                };
+
+                $applyItemTitle = function ($builder, string $raw): void {
+                    $term = trim($raw);
+                    if ($term === '' || ! $this->supportsInvoiceItems()) {
+                        return;
+                    }
+                    $builder->orWhereHas('items', function ($iq) use ($term) {
+                        $iq->where('title', 'like', '%'.$term.'%');
+                    });
+                };
+
                 if (is_object($searchDataModel)) {
                     if (isset($searchDataModel->title)) {
                         $q->where('title', 'like', '%'.$searchDataModel->title.'%');
@@ -97,10 +128,19 @@ class InvoiceController extends Controller
                     if (isset($searchDataModel->user_name)) {
                         $q->orWhere('user_name', 'like', '%'.$searchDataModel->user_name.'%');
                     }
+                    if (isset($searchDataModel->number)) {
+                        $applyInvoiceNumber($q, (string) $searchDataModel->number);
+                    }
+                    if (isset($searchDataModel->item_title)) {
+                        $applyItemTitle($q, (string) $searchDataModel->item_title);
+                    }
                 } elseif (is_string($searchDataModel)) {
-                    $q->where('title', 'like', '%'.$searchDataModel.'%')
-                        ->orWhere('description', 'like', '%'.$searchDataModel.'%')
-                        ->orWhere('user_name', 'like', '%'.$searchDataModel.'%');
+                    $term = trim($searchDataModel);
+                    $q->where('title', 'like', '%'.$term.'%')
+                        ->orWhere('description', 'like', '%'.$term.'%')
+                        ->orWhere('user_name', 'like', '%'.$term.'%');
+                    $applyInvoiceNumber($q, $term);
+                    $applyItemTitle($q, $term);
                 }
             });
         }
