@@ -687,6 +687,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     // Product routes that require authentication
     Route::post("product", [ProductController::class, 'store']);
     Route::put("product/{product}", [ProductController::class, 'update'])->where('product', '[0-9]+')->name('product.update');
+    Route::post("product/{product}/set-active", [ProductController::class, 'setActive'])->where('product', '[0-9]+');
     Route::delete("product/{product}", [ProductController::class, 'destroy'])->where('product', '[0-9]+');
     Route::delete("product/{product}/image/{imageId}", [ProductController::class, 'deleteImage']);
     Route::post("products/bulk-store", [ProductController::class, 'bulkStore']);

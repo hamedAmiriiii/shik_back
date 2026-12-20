@@ -18,7 +18,7 @@ class Product extends Model
 
     public const DEFAULT_DISPLAY_ORDER = 50;
 
-    protected $fillable = ["name", "description", "display_order", "price_buy", "quantity", "unit_type", "barcode", "sale_price", "purchase_price", "purchased_on", "original_sale_price", "sizes", "colors", "manufacturer_id", "atelier_id"];
+    protected $fillable = ["name", "description", "display_order", "price_buy", "quantity", "unit_type", "barcode", "sale_price", "purchase_price", "purchased_on", "original_sale_price", "sizes", "colors", "manufacturer_id", "atelier_id", "is_active"];
 
     protected $casts = [
         'purchased_on' => 'date:Y-m-d',
@@ -29,7 +29,26 @@ class Product extends Model
         'display_order' => 'integer',
         'sizes' => 'array',
         'colors' => 'array',
+        'is_active' => 'boolean',
     ];
+
+    public function scopeActive($query)
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasColumn('products', 'is_active')) {
+            return $query;
+        }
+
+        return $query->where('products.is_active', true);
+    }
+
+    public function isActive(): bool
+    {
+        if (! array_key_exists('is_active', $this->attributes)) {
+            return true;
+        }
+
+        return (bool) $this->attributes['is_active'];
+    }
 
     public function isWeightBased(): bool
     {

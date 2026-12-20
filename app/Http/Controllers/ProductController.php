@@ -63,6 +63,7 @@ class ProductController extends Controller
         }
 
         if ($this->isPublicShopCatalogRequest($request)) {
+            $query->active();
             $this->restrictProductQueryToActiveCategories($query);
         }
 
@@ -388,7 +389,7 @@ class ProductController extends Controller
     public function getAll(Request $request)
     {
         $atelierId = $this->shopAtelierIdOrAbort($request);
-        $query = Product::query()->where('atelier_id', $atelierId);
+        $query = Product::query()->where('atelier_id', $atelierId)->active();
         
         // جستجو بر اساس searchFilterModel یا search
         $searchDataModel = null;
@@ -495,6 +496,9 @@ class ProductController extends Controller
             ->first();
 
         if ($model) {
+            if ($this->isPublicShopCatalogRequest($request) && ! $model->isActive()) {
+                abort(response()->json(['message' => 'محصول یافت نشد'], 404));
+            }
             $model->load(['images', 'categories', 'manufacturer']);
             $model->item_type = 'product';
             $model->product_id = $model->id;
@@ -1211,6 +1215,49 @@ class ProductController extends Controller
                 $product->categories()->detach();
             }
         }
+    }
+
+    /**
+     * فعال / غیرفعال کردن کالا — از صندوق و منوی آنلاین پنهان می‌شود؛ در پنل می‌ماند.
+     */
+    public function setActive(Request $request, $product)
+    {
+        $atelierId = $this->staffShopAtelierId($request);
+        if ($atelierId === null) {
+            return response()->json([
+                'message' => 'تغییر وضعیت فقط با حساب پرسنل متصل به فروشگاه امکان‌پذیر است.',
+            ], 422);
+        }
+
+        if (! Schema::hasColumn('products', 'is_active')) {
+            return response()->json([
+                'message' => 'ستون is_active آماده نیست. database/sql/add_products_is_active_manual.sql را اجرا کنید.',
+            ], 503);
+        }
+
+        $fields = $request->validate([
+            'is_active' => 'required|boolean',
+        ]);
+
+        $model = Product::query()
+            ->where('id', $product)
+            ->where('atelier_id', $atelierId)
+            ->first();
+        if (! $model) {
+            return response()->json(['message' => 'محصول یافت نشد'], 404);
+        }
+
+        $model->is_active = (bool) $fields['is_active'];
+        $model->save();
+
+        $model->item_type = 'product';
+        $model->product_id = $model->id;
+        $model->produced_good_id = null;
+
+        return response([
+            'message' => $model->is_active ? 'کالا فعال شد.' : 'کالا غیرفعال شد و از فروش پنهان شد.',
+            'product' => $this->appendProductPricingMeta($model->load(['images', 'categories', 'manufacturer'])),
+        ], 200);
     }
 
     /**

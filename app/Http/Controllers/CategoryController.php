@@ -419,7 +419,7 @@ class CategoryController extends Controller
         $categoryIds = $category->getAllDescendantIds();
 
         // دریافت محصولاتی که به این category یا زیرمجموعه‌هایش تعلق دارند
-        $query = Product::where('atelier_id', $atelierId)->whereHas('categories', function ($q) use ($categoryIds) {
+        $query = Product::where('atelier_id', $atelierId)->active()->whereHas('categories', function ($q) use ($categoryIds) {
             $q->whereIn('categories.id', $categoryIds);
         });
         
