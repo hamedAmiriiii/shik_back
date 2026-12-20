@@ -274,6 +274,7 @@ class RawMaterialFifoService
                         'ingredient_produced_good_id' => null,
                         'consumable_material_id' => (int) $line->consumable_material_id,
                         'name' => $material ? $material->name : null,
+                        'unit_type' => $material ? $material->unitType() : 'piece',
                         'needed_kg' => $need,
                         'shortage_kg' => $plan['shortage'],
                     ];
@@ -345,6 +346,7 @@ class RawMaterialFifoService
                         'raw_material_id' => null,
                         'ingredient_produced_good_id' => (int) $line->ingredient_produced_good_id,
                         'name' => $nested ? $nested->name : null,
+                        'unit_type' => $nested ? $nested->unitType() : ProducedGood::UNIT_KG,
                         'needed_kg' => $plan['needed_kg'],
                         'shortage_kg' => $plan['shortage_kg'],
                     ];
@@ -416,6 +418,7 @@ class RawMaterialFifoService
                     'raw_material_id' => $line->raw_material_id,
                     'ingredient_produced_good_id' => null,
                     'name' => $material ? $material->name : null,
+                    'unit_type' => $material ? $material->unitType() : RawMaterial::UNIT_KG,
                     'needed_kg' => $plan['needed_kg'],
                     'shortage_kg' => $plan['shortage_kg'],
                 ];
