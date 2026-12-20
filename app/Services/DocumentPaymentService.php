@@ -1487,6 +1487,56 @@ class DocumentPaymentService
             + (float) $credit->sum('amount');
     }
 
+    /**
+     * بدهی واقعی باز فاکتور خرید در بازه (نسیه settled=false + فاکتور unpaid بدون ردیف پرداخت).
+     * با «جمع مبلغ فاکتور − خروج نقد» فرق دارد؛ تبدیل به سرمایه و تسویهٔ غیرنقد اینجا صفر می‌شوند.
+     */
+    public static function openInvoiceCreditInRange(int $atelierId, string $from, string $to): float
+    {
+        if (! self::supports(new Invoice())) {
+            $q = Invoice::query()
+                ->where('atelier_id', $atelierId)
+                ->whereDate('date', '>=', $from)
+                ->whereDate('date', '<=', $to);
+            if (Schema::hasColumn('invoices', 'payment_status')) {
+                $q->whereIn('payment_status', [self::STATUS_UNPAID, self::STATUS_PARTIAL]);
+            }
+
+            return round((float) $q->sum('amount'), 2);
+        }
+
+        $invoiceIds = Invoice::query()
+            ->where('atelier_id', $atelierId)
+            ->whereDate('date', '>=', $from)
+            ->whereDate('date', '<=', $to)
+            ->select('id');
+
+        $creditOpen = 0.0;
+        if (Schema::hasTable('document_payments')) {
+            $creditOpen = (float) DocumentPayment::query()
+                ->where('atelier_id', $atelierId)
+                ->where('method', self::METHOD_CREDIT)
+                ->where('settled', false)
+                ->whereIn('invoice_id', $invoiceIds)
+                ->sum('amount');
+        }
+
+        $legacyOpen = 0.0;
+        if (Schema::hasColumn('invoices', 'payment_status')) {
+            $legacy = Invoice::query()
+                ->where('atelier_id', $atelierId)
+                ->whereDate('date', '>=', $from)
+                ->whereDate('date', '<=', $to)
+                ->where('payment_status', self::STATUS_UNPAID);
+            if (Schema::hasTable('document_payments')) {
+                $legacy->whereDoesntHave('payments');
+            }
+            $legacyOpen = (float) $legacy->sum('amount');
+        }
+
+        return round($creditOpen + $legacyOpen, 2);
+    }
+
     public static function parseJalaliDate($parts): ?string
     {
         if (! is_array($parts) || empty($parts['year']) || empty($parts['month']) || empty($parts['day'])) {

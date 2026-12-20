@@ -417,7 +417,9 @@ class FinancialReportController extends Controller
 
         $invoiceCashOut = DocumentPaymentService::cashOutflowInRange($atelierId, $from, $to, 'invoices');
         $expenseCashOut = DocumentPaymentService::cashOutflowInRange($atelierId, $from, $to, 'expenses');
-        $invoiceUnpaid = round(max(0, (float) $totalInvoices - $invoiceCashOut), 2);
+        // بدهی واقعی باز (نسیه unsettled) — نه «جمع فاکتور − فقط نقد مغازه»
+        // (تبدیل فاکتور→سرمایه و تسویهٔ غیرنقد در فرمول قبلی ماندهٔ جعلی می‌ساخت)
+        $invoiceUnpaid = DocumentPaymentService::openInvoiceCreditInRange($atelierId, $from, $to);
         $uncollectedDebts = (float) ($metrics['uncollected_period_debts'] ?? $metrics['uncollected_debts'] ?? 0);
         $uncollectedInstallments = (float) ($metrics['uncollected_installments'] ?? 0);
 
