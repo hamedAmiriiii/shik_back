@@ -354,17 +354,131 @@ class ProducedGoodController extends Controller
             ], 422);
         }
 
+        $covered = 0.0;
         try {
             $production = $fifo->produce(
                 $producedGood,
                 (float) $fields['quantity_kg'],
                 $fields['note'] ?? null
             );
+            $covered = app(\App\Services\ShopPosSaleService::class)
+                ->coverUncoveredSalesWithProduction($production->fresh());
+            $production = $production->fresh([
+                'consumptions.rawMaterial',
+                'consumptions.ingredientProducedGood',
+                'producedGood',
+            ]);
         } catch (RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
-        return response($this->serializeProduction($production), 201);
+        $payload = $this->serializeProduction($production);
+        $payload['covered_uncovered_sales_kg'] = round((float) $covered, 3);
+
+        return response($payload, 201);
+    }
+
+    /**
+     * فروش کالای تولیدی در بازه برای تب «تولید پس از فروش».
+     */
+    public function salesCover(Request $request, ProducedGoodCostService $costService)
+    {
+        $atelierId = $this->assertShopFeature(
+            $request,
+            \App\Services\ShopFeatureFlags::PRODUCED_GOODS,
+            'کالای تولیدی برای این فروشگاه فعال نیست.'
+        );
+
+        $fields = $request->validate([
+            'from' => 'required|date',
+            'to' => 'required|date|after_or_equal:from',
+            'search' => 'nullable|string|max:200',
+        ]);
+
+        $from = \Carbon\Carbon::parse($fields['from'], 'Asia/Tehran')->startOfDay()->format('Y-m-d H:i:s');
+        $to = \Carbon\Carbon::parse($fields['to'], 'Asia/Tehran')->endOfDay()->format('Y-m-d H:i:s');
+        $search = trim((string) ($fields['search'] ?? ''));
+
+        $soldQuery = DB::table('purchased_products as pp')
+            ->join('purchases as p', 'p.id', '=', 'pp.purchase_id')
+            ->join('produced_goods as g', 'g.id', '=', 'pp.produced_good_id')
+            ->where('p.atelier_id', $atelierId)
+            ->where('g.atelier_id', $atelierId)
+            ->whereNotNull('pp.produced_good_id')
+            ->whereBetween('p.created_at', [$from, $to])
+            ->groupBy('pp.produced_good_id', 'g.name', 'g.unit_type', 'g.is_final')
+            ->select([
+                'pp.produced_good_id',
+                'g.name',
+                'g.unit_type',
+                'g.is_final',
+                DB::raw('ROUND(SUM(pp.quantity), 3) as sold_qty'),
+            ])
+            ->orderBy('g.name');
+
+        if ($search !== '') {
+            $soldQuery->where(function ($q) use ($search) {
+                $q->where('g.name', 'like', '%'.$search.'%');
+                if (ctype_digit($search)) {
+                    $q->orWhere('pp.produced_good_id', (int) $search);
+                }
+            });
+        }
+
+        $rows = $soldQuery->get();
+        if ($rows->isEmpty()) {
+            return response()->json(['data' => []], 200);
+        }
+
+        $ids = $rows->pluck('produced_good_id')->map(fn ($id) => (int) $id)->all();
+
+        $uncoveredByGood = [];
+        if (Schema::hasTable('purchase_stock_consumptions')) {
+            $uncoveredRows = DB::table('purchase_stock_consumptions as psc')
+                ->join('purchased_products as pp', 'pp.id', '=', 'psc.purchased_product_id')
+                ->whereIn('pp.produced_good_id', $ids)
+                ->whereNull('psc.production_id')
+                ->whereNull('psc.raw_material_lot_id')
+                ->groupBy('pp.produced_good_id')
+                ->select([
+                    'pp.produced_good_id',
+                    DB::raw('ROUND(SUM(GREATEST(0, psc.quantity_kg - COALESCE(psc.restored_kg, 0))), 3) as uncovered_qty'),
+                ])
+                ->get();
+            foreach ($uncoveredRows as $u) {
+                $uncoveredByGood[(int) $u->produced_good_id] = (float) $u->uncovered_qty;
+            }
+        }
+
+        $goods = ProducedGood::query()
+            ->where('atelier_id', $atelierId)
+            ->whereIn('id', $ids)
+            ->get()
+            ->keyBy('id');
+
+        $data = [];
+        foreach ($rows as $row) {
+            $id = (int) $row->produced_good_id;
+            $good = $goods->get($id);
+            if ($good) {
+                $costService->attachCost($good, 1.0, true);
+            }
+            $sold = round((float) $row->sold_qty, 3);
+            $data[] = [
+                'produced_good_id' => $id,
+                'name' => (string) $row->name,
+                'unit_type' => $good ? $good->unitType() : (string) ($row->unit_type ?? 'kg'),
+                'is_final' => $good ? $good->isFinalProduct() : (bool) ($row->is_final ?? true),
+                'sold_qty' => $sold,
+                'suggested_qty' => $sold,
+                'uncovered_qty' => round((float) ($uncoveredByGood[$id] ?? 0), 3),
+                'stock_kg' => $good ? round((float) ($good->getAttribute('stock_kg') ?? 0), 3) : 0.0,
+                'stock_sufficient' => $good ? (bool) $good->getAttribute('stock_sufficient') : false,
+                'shortages' => $good ? ($good->getAttribute('shortages') ?? []) : [],
+            ];
+        }
+
+        return response()->json(['data' => $data], 200);
     }
 
     public function destroyProduction(Request $request, ProducedGood $producedGood, Production $production, RawMaterialFifoService $fifo)

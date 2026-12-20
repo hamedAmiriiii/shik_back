@@ -374,6 +374,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::post('raw-materials/{rawMaterial}/lots', [\App\Http\Controllers\RawMaterialController::class, 'storeLot']);
     Route::put('raw-materials/{rawMaterial}/lots/{lot}', [\App\Http\Controllers\RawMaterialController::class, 'updateLot']);
     Route::delete('raw-materials/{rawMaterial}/lots/{lot}', [\App\Http\Controllers\RawMaterialController::class, 'destroyLot']);
+    Route::get('produced-goods/sales-cover', [\App\Http\Controllers\ProducedGoodController::class, 'salesCover']);
     Route::resource('produced-goods', \App\Http\Controllers\ProducedGoodController::class)->except(['create', 'edit']);
     Route::post('produced-goods/{producedGood}/cover-image', [\App\Http\Controllers\ProducedGoodController::class, 'uploadCoverImage']);
     Route::delete('produced-goods/{producedGood}/cover-image', [\App\Http\Controllers\ProducedGoodController::class, 'deleteCoverImage']);
@@ -383,6 +384,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::get('inventory-wastes', [\App\Http\Controllers\InventoryWasteController::class, 'index']);
     Route::post('inventory-wastes', [\App\Http\Controllers\InventoryWasteController::class, 'store']);
     Route::delete('inventory-wastes/{inventoryWaste}', [\App\Http\Controllers\InventoryWasteController::class, 'destroy']);
+    Route::post('warehouse-stocktake/apply', [\App\Http\Controllers\WarehouseStocktakeController::class, 'apply']);
     Route::get('low-stock-report', [\App\Http\Controllers\LowStockReportController::class, 'show']);
     Route::post('low-stock-report/calculate', [\App\Http\Controllers\LowStockReportController::class, 'calculate']);
     Route::resource('shop-employees', \App\Http\Controllers\ShopEmployeeController::class);

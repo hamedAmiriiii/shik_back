@@ -93,6 +93,11 @@ class ShopPosSaleService
                 throw new RuntimeException($name.': '.$error);
             }
 
+            // کالای تولیدی: فروش بدون موجودی مجاز است (پوشش بعداً با «تولید پس از فروش»).
+            if ($line['kind'] === self::KIND_PRODUCED_GOOD) {
+                continue;
+            }
+
             $stock = $this->availableKg($line);
             if (! ProductQuantityTools::hasSufficientStock($stock, $qty)) {
                 $unitLabel = ProductQuantityTools::unitLabel($lineUnit);
@@ -156,10 +161,10 @@ class ShopPosSaleService
 
             if ($row->production_id) {
                 Production::where('id', $row->production_id)->increment('remaining_kg', $take);
-            }
-            if ($row->raw_material_lot_id) {
+            } elseif ($row->raw_material_lot_id) {
                 RawMaterialLot::where('id', $row->raw_material_lot_id)->increment('remaining_kg', $take);
             }
+            // production_id و lot خالی = فروش بدون پوشش؛ فقط بدهی پوشش را می‌بندیم.
 
             $row->restored_kg = round((float) $row->restored_kg + $take, 3);
             $row->save();
@@ -352,9 +357,18 @@ class ShopPosSaleService
             $need = round($need - $take, 3);
         }
 
-        $allocated = round($qty - max($need, 0), 3);
+        if ($need > 0) {
+            $cost += $need * $this->estimateProducedUnitCost($good);
+        }
 
-        return $allocated > 0 ? round($cost / $allocated, 2) : 0;
+        return round($cost / $qty, 2);
+    }
+
+    private function estimateProducedUnitCost(ProducedGood $good): float
+    {
+        $this->fifo->attachFifoCost($good, 1.0);
+
+        return round((float) ($good->getAttribute('cost_per_kg') ?? 0), 2);
     }
 
     private function consumeProductions(PurchasedProduct $purchased, int $producedGoodId, float $needKg): void
@@ -387,9 +401,89 @@ class ShopPosSaleService
             $need = round($need - $take, 3);
         }
 
+        // فروش بدون موجودی: بدهی پوشش‌نشده تا «تولید پس از فروش»
         if ($need > 0) {
-            throw new RuntimeException('موجودی کالای تولیدی کافی نیست.');
+            $good = ProducedGood::query()->find($producedGoodId);
+            $price = $good ? $this->estimateProducedUnitCost($good) : 0.0;
+            PurchaseStockConsumption::create([
+                'purchased_product_id' => $purchased->id,
+                'production_id' => null,
+                'quantity_kg' => $need,
+                'restored_kg' => 0,
+                'price_per_kg' => $price,
+                'cost' => round($need * $price, 2),
+            ]);
         }
+    }
+
+    /**
+     * تولید جدید را به فروش‌های بدون پوشش همان کالا تخصیص می‌دهد تا موجودی خالص درست بماند.
+     */
+    public function coverUncoveredSalesWithProduction(Production $production): float
+    {
+        $left = round((float) $production->remaining_kg, 3);
+        if ($left <= 0 || ! (int) $production->produced_good_id) {
+            return 0.0;
+        }
+
+        $rows = PurchaseStockConsumption::query()
+            ->whereNull('production_id')
+            ->whereNull('raw_material_lot_id')
+            ->whereRaw('quantity_kg > restored_kg')
+            ->whereHas('purchasedProduct', function ($q) use ($production) {
+                $q->where('produced_good_id', (int) $production->produced_good_id);
+            })
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $covered = 0.0;
+        $unitCost = round((float) $production->cost_per_kg, 2);
+
+        foreach ($rows as $row) {
+            if ($left <= 0) {
+                break;
+            }
+            $open = round((float) $row->quantity_kg - (float) $row->restored_kg, 3);
+            if ($open <= 0) {
+                continue;
+            }
+            $take = round(min($open, $left), 3);
+            if ($take <= 0) {
+                continue;
+            }
+
+            if ($take + 0.0005 >= $open) {
+                $row->production_id = $production->id;
+                $row->price_per_kg = $unitCost;
+                $row->cost = round((float) $row->quantity_kg * $unitCost, 2);
+                $row->save();
+            } else {
+                $row->quantity_kg = round((float) $row->quantity_kg - $take, 3);
+                $row->cost = round((float) $row->quantity_kg * (float) $row->price_per_kg, 2);
+                $row->save();
+
+                PurchaseStockConsumption::create([
+                    'purchased_product_id' => $row->purchased_product_id,
+                    'production_id' => $production->id,
+                    'raw_material_lot_id' => null,
+                    'quantity_kg' => $take,
+                    'restored_kg' => 0,
+                    'price_per_kg' => $unitCost,
+                    'cost' => round($take * $unitCost, 2),
+                ]);
+            }
+
+            $left = round($left - $take, 3);
+            $covered = round($covered + $take, 3);
+        }
+
+        if ($covered > 0) {
+            $production->remaining_kg = $left;
+            $production->save();
+        }
+
+        return $covered;
     }
 
     private function consumeRawMaterialLots(PurchasedProduct $purchased, int $rawMaterialId, float $needKg): void
