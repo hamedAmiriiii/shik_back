@@ -449,7 +449,9 @@ class RawMaterialInvoiceService
     }
 
     /**
-     * اقلام فاکتور را به لات مواد اولیه تبدیل می‌کند. لات مصرف‌نشدهٔ همین فاکتور جایگزین می‌شود.
+     * اقلام فاکتور را به لات مواد اولیه تبدیل می‌کند.
+     * اگر هیچ لات مصرف نشده باشد: جایگزین کامل.
+     * اگر مصرف شده باشد: فقط اصلاح قیمت (مقدار/حذف/افزودن قلم ممنوع).
      */
     public function syncFromInvoice(Invoice $invoice): void
     {
@@ -462,21 +464,33 @@ class RawMaterialInvoiceService
 
         $invoice->loadMissing('items');
         $atelierId = (int) $invoice->atelier_id;
+        $prepared = $this->prepareRawRowsFromInvoice($invoice);
 
         $existingLots = RawMaterialLot::query()
             ->where('invoice_id', $invoice->id)
+            ->with('rawMaterial')
             ->lockForUpdate()
             ->get();
-        foreach ($existingLots as $lot) {
-            if (! $lot->isUntouched()) {
-                throw new RuntimeException('برخی مواد اولیه این فاکتور قبلاً مصرف شده‌اند و قابل ویرایش نیستند.');
+
+        $anyTouched = $existingLots->contains(static fn (RawMaterialLot $lot) => ! $lot->isUntouched());
+
+        if (! $anyTouched) {
+            foreach ($existingLots as $lot) {
+                $lot->delete();
             }
-        }
-        foreach ($existingLots as $lot) {
-            $lot->delete();
+            $this->createLotsFromPrepared($invoice, $prepared, $atelierId);
+
+            return;
         }
 
-        $purchasedAt = $this->purchasedAt($invoice);
+        $this->updateConsumedLotsPricesOnly($invoice, $prepared, $existingLots);
+    }
+
+    /**
+     * @return list<array{item: InvoiceItem, name: string, qty: float, unit: string, unit_cost: float}>
+     */
+    protected function prepareRawRowsFromInvoice(Invoice $invoice): array
+    {
         $prepared = [];
         $invoiceTarget = Schema::hasColumn('invoices', 'stock_target')
             ? (string) ($invoice->stock_target ?? '')
@@ -514,7 +528,95 @@ class RawMaterialInvoiceService
             ? array_column($prepared, 'line_discount')
             : $this->allocate($prepared, $headerDiscount);
 
+        $rows = [];
         foreach ($prepared as $index => $row) {
+            $net = max(0, round($row['gross'] - (float) ($shares[$index] ?? 0), 2));
+            $unitCost = $row['qty'] > 0 ? round($net / $row['qty'], 2) : 0.0;
+            $rows[] = [
+                'item' => $row['item'],
+                'name' => $row['name'],
+                'qty' => $row['qty'],
+                'unit' => $row['unit'],
+                'unit_cost' => $unitCost,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  list<array{item: InvoiceItem, name: string, qty: float, unit: string, unit_cost: float}>  $prepared
+     * @param  \Illuminate\Support\Collection<int, RawMaterialLot>  $existingLots
+     */
+    protected function updateConsumedLotsPricesOnly(Invoice $invoice, array $prepared, $existingLots): void
+    {
+        if (count($prepared) !== $existingLots->count()) {
+            throw new RuntimeException(
+                'برخی مواد این فاکتور مصرف شده‌اند؛ فقط اصلاح قیمت مجاز است (افزودن/حذف قلم ممکن نیست).'
+            );
+        }
+
+        $lotsByName = [];
+        foreach ($existingLots as $lot) {
+            $name = $this->normalizeName(optional($lot->rawMaterial)->name);
+            if ($name === '') {
+                throw new RuntimeException('لات مواد اولیه بدون نام قابل تطبیق نیست.');
+            }
+            if (isset($lotsByName[$name])) {
+                throw new RuntimeException(
+                    'برای «'.$name.'» چند لات روی این فاکتور است؛ ویرایش خودکار ممکن نیست.'
+                );
+            }
+            $lotsByName[$name] = $lot;
+        }
+
+        $fifo = app(RawMaterialFifoService::class);
+        $matched = [];
+        foreach ($prepared as $row) {
+            /** @var RawMaterialLot|null $lot */
+            $lot = $lotsByName[$row['name']] ?? null;
+            if (! $lot) {
+                throw new RuntimeException(
+                    '«'.$row['name'].'» روی فاکتور جدید است ولی لات قبلی مصرف شده؛ فقط اصلاح قیمت اقلام قبلی مجاز است.'
+                );
+            }
+            if (round((float) $lot->quantity_kg, 3) !== round((float) $row['qty'], 3)) {
+                throw new RuntimeException(
+                    'مقدار «'.$row['name'].'» قابل تغییر نیست چون از لات آن مصرف شده است. فقط قیمت را عوض کنید.'
+                );
+            }
+            $material = $lot->rawMaterial;
+            if ($material && $material->unitType() !== $row['unit']) {
+                throw new RuntimeException(
+                    '«'.$row['name'].'» در مواد اولیه با واحد '.$material->unitLabelFa().' ثبت شده است.'
+                );
+            }
+
+            $fifo->updateLot($lot, ['price_per_kg' => $row['unit_cost']]);
+            if (Schema::hasColumn('raw_material_lots', 'invoice_item_id')) {
+                $lot->refresh();
+                $lot->invoice_item_id = (int) $row['item']->id;
+                $lot->save();
+            }
+            $matched[$row['name']] = true;
+        }
+
+        foreach ($lotsByName as $name => $lot) {
+            if (! isset($matched[$name])) {
+                throw new RuntimeException(
+                    '«'.$name.'» از فاکتور حذف شده ولی لات آن مصرف شده است؛ حذف ممکن نیست.'
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  list<array{item: InvoiceItem, name: string, qty: float, unit: string, unit_cost: float}>  $prepared
+     */
+    protected function createLotsFromPrepared(Invoice $invoice, array $prepared, int $atelierId): void
+    {
+        $purchasedAt = $this->purchasedAt($invoice);
+        foreach ($prepared as $row) {
             $material = RawMaterial::query()
                 ->where('atelier_id', $atelierId)
                 ->where('name', $row['name'])
@@ -535,14 +637,12 @@ class RawMaterialInvoiceService
                 );
             }
 
-            $net = max(0, round($row['gross'] - (float) ($shares[$index] ?? 0), 2));
-            $unitCost = $row['qty'] > 0 ? round($net / $row['qty'], 2) : 0.0;
             RawMaterialLot::create([
                 'atelier_id' => $atelierId,
                 'raw_material_id' => $material->id,
                 'quantity_kg' => $row['qty'],
                 'remaining_kg' => $row['qty'],
-                'price_per_kg' => $unitCost,
+                'price_per_kg' => $row['unit_cost'],
                 'purchased_at' => $purchasedAt,
                 'invoice_id' => $invoice->id,
                 'invoice_item_id' => $row['item']->id,
