@@ -20,7 +20,7 @@ class Leave extends Model
 
     public function getDateToAttribute($value): string
     {
-        return Jalalian::fromDateTime($value)->format('Y-m-d');
+        return $value ? Jalalian::fromDateTime($value)->format('Y-m-d') : '';
     }
 
     public function user(){

@@ -13,17 +13,18 @@ class AddCityIdToTalarsAndGardensTables extends Migration
      */
     public function up()
     {
-        // Add city_id to talars table
-        Schema::table('talars', function (Blueprint $table) {
-            $table->unsignedBigInteger('city_id')->nullable()->after('id');
-            $table->foreign('city_id')->references('id')->on('cities')->onDelete('set null');
-        });
+        foreach (['talars', 'gardens'] as $tableName) {
+            if (! Schema::hasTable($tableName) || Schema::hasColumn($tableName, 'city_id')) {
+                continue;
+            }
 
-        // Add city_id to gardens table
-        Schema::table('gardens', function (Blueprint $table) {
-            $table->unsignedBigInteger('city_id')->nullable()->after('id');
-            $table->foreign('city_id')->references('id')->on('cities')->onDelete('set null');
-        });
+            Schema::table($tableName, function (Blueprint $table) {
+                $table->unsignedBigInteger('city_id')->nullable()->after('id');
+                if (Schema::hasTable('cities')) {
+                    $table->foreign('city_id')->references('id')->on('cities')->onDelete('set null');
+                }
+            });
+        }
     }
 
     /**
@@ -33,15 +34,22 @@ class AddCityIdToTalarsAndGardensTables extends Migration
      */
     public function down()
     {
-        // Drop foreign keys first
-        Schema::table('talars', function (Blueprint $table) {
-            $table->dropForeign(['city_id']);
-            $table->dropColumn('city_id');
-        });
+        foreach (['talars', 'gardens'] as $tableName) {
+            if (! Schema::hasTable($tableName) || ! Schema::hasColumn($tableName, 'city_id')) {
+                continue;
+            }
 
-        Schema::table('gardens', function (Blueprint $table) {
-            $table->dropForeign(['city_id']);
-            $table->dropColumn('city_id');
-        });
+            try {
+                Schema::table($tableName, function (Blueprint $table) {
+                    $table->dropForeign(['city_id']);
+                });
+            } catch (\Throwable $e) {
+                // کلید خارجی ممکن است وجود نداشته باشد
+            }
+
+            Schema::table($tableName, function (Blueprint $table) {
+                $table->dropColumn('city_id');
+            });
+        }
     }
 }

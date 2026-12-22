@@ -72,6 +72,7 @@ class Kernel extends HttpKernel
         'throttle' => \Illuminate\Routing\Middleware\ThrottleRequests::class,
         'verified' => \Illuminate\Auth\Middleware\EnsureEmailIsVerified::class,
         'city.access' => \App\Http\Middleware\CheckCityAccess::class,
+        'senf.schema' => \App\Http\Middleware\EnsureSenfSchema::class,
         'shop.from.route' => \App\Http\Middleware\BindShopFromRoute::class,
         'shop.staff.permission' => \App\Http\Middleware\EnforceShopStaffPermission::class,
         'oil.project' => \App\Http\Middleware\EnsureOilProject::class,

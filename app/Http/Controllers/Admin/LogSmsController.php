@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\LogSms;
 use App\Models\User;
+use App\Support\ProjectType;
+use App\Support\SenfAkasiAccess;
 use Illuminate\Http\Request;
 
 class LogSmsController extends Controller
@@ -18,6 +20,10 @@ class LogSmsController extends Controller
         $this->requirePlatformAdmin($request);
 
         $query = LogSms::query()->with('creator:id,name');
+
+        if (strtolower((string) $request->input('project_type', '')) === ProjectType::SENF) {
+            $this->scopeSenfSms($query);
+        }
 
         $searchDataModel = json_decode((string) $request->input('searchFilterModel'));
         $terms = [];
@@ -71,6 +77,63 @@ class LogSmsController extends Controller
         }
 
         return $actor;
+    }
+
+    /**
+     * فقط پیامک‌های مربوط به صنف فیلم‌برداری و عکاسی.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder<\App\Models\LogSms>  $query
+     */
+    protected function scopeSenfSms($query): void
+    {
+        $phones = SenfAkasiAccess::senfGuildUserQuery()
+            ->pluck('phone')
+            ->merge(
+                User::query()
+                    ->whereHas('roles', fn ($roleQuery) => $roleQuery->whereIn('id', SenfAkasiAccess::PHOTO_ROLE_IDS))
+                    ->pluck('phone')
+            )
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
+        $patterns = [
+            'ثبت مراسم',
+            'عدم تایید مراسم',
+            'واحد صنفی',
+            'مرخصی',
+            'صنف فیلم برداری و عکاسی',
+            'صنف عکاسی',
+            'فیلم بردار',
+            'فیلم‌بردار',
+            'عکاس',
+            'آتلیه',
+            'اتلیه',
+            'تالار',
+        ];
+
+        $query->where(function ($q) use ($patterns, $phones) {
+            foreach ($patterns as $pattern) {
+                $q->orWhere('text', 'like', '%'.$pattern.'%');
+            }
+
+            if ($phones !== []) {
+                $q->orWhere(function ($inner) use ($phones) {
+                    $inner->whereIn('receivers', $phones)
+                        ->where(function ($text) {
+                            $text->where('text', 'like', '%کد احراز هویت%')
+                                ->orWhere('text', 'like', '%رمز عبور%')
+                                ->orWhere('text', 'like', '%کد بازیابی%');
+                        });
+                });
+            }
+        });
+
+        $query->where('text', 'not like', '%ثبت‌نام فروشگاه%')
+            ->where('text', 'not like', '%ثبت نام فروشگاه%')
+            ->where('text', 'not like', '%تعویض روغن%')
+            ->where('text', 'not like', '%قرارداد وبینو%');
     }
 
     /**

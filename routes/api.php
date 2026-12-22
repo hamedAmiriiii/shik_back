@@ -823,7 +823,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         Route::post("/cameraman/confirm/{cameraman}", [\App\Http\Controllers\Admin\CameramanController::class, "confirm"]);
         Route::post("/cameraman/reset-password/{cameraman}", [\App\Http\Controllers\Admin\CameramanController::class, "resetPassword"]);
 
-        Route::middleware(['city.access'])->group(function () {
+        Route::middleware(['city.access', 'senf.schema'])->group(function () {
             Route::resource("ceremony", \App\Http\Controllers\Admin\CeremonyController::class);
             Route::post("/ceremony/confirm/{ceremony}", [\App\Http\Controllers\Admin\CeremonyController::class, "confirm"]);
 
@@ -877,13 +877,13 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         Route::get('sms-gateway/credit', [\App\Http\Controllers\Admin\SmsGatewayController::class, 'credit']);
     });
 
-    Route::name('cameraman.')->prefix('cameraman')->group(function () {
+    Route::name('cameraman.')->prefix('cameraman')->middleware(['senf.schema'])->group(function () {
         Route::resource("leave", \App\Http\Controllers\Cameraman\LeaveController::class);
         Route::resource("ceremony", \App\Http\Controllers\Cameraman\CeremonyController::class)->only(['index']);
         Route::post("/profile/reset-password", [\App\Http\Controllers\Cameraman\ProfileController::class, "resetPassword"]);
     });
 
-    Route::name('atelier.')->prefix('atelier')->group(function () {
+    Route::name('atelier.')->prefix('atelier')->middleware(['senf.schema'])->group(function () {
         Route::resource("talar", \App\Http\Controllers\Atelier\TalarController::class)->only("index");
         Route::resource("garden", \App\Http\Controllers\Atelier\GardenController::class)->only("index");
         Route::resource("cameraman", \App\Http\Controllers\Atelier\CameramanController::class)->only("index");
