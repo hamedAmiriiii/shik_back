@@ -76,7 +76,11 @@ class ConfirmationCodeController extends Controller
         if ($codeHeader) {
             $atelierId = Atelier::where('code', $codeHeader)->value('id');
         }
-        $shopName = SmsTools::shopSmsBrand($atelierId ? (int) $atelierId : null);
+        $projectType = strtolower((string) $request->input('project_type', ''));
+        // این مسیر فقط برای ثبت‌نام صنف عکاسی است. فروشگاه از مسیر جداگانه استفاده می‌کند.
+        $shopName = ($atelierId && $projectType !== 'senf')
+            ? SmsTools::shopSmsBrand((int) $atelierId)
+            : 'صنف فیلم برداری و عکاسی';
         $text = "{$shopName}\nکد احراز هویت شما : $confirmationCode->code";
 
         $balance = SmsTools::sendSms($request->input("phone"), $text);
