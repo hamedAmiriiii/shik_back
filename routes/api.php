@@ -789,8 +789,17 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         // اضافه کردن روت‌های مدیریت محصولات
         
 
-        Route::resource("atelier", \App\Http\Controllers\Admin\AtelierController::class);
-        Route::post("/atelier/confirm/{atelier}", [\App\Http\Controllers\Admin\AtelierController::class, "confirm"]);
+        Route::middleware(['senf.admin', 'city.access', 'senf.schema'])->group(function () {
+            Route::resource("atelier", \App\Http\Controllers\Admin\AtelierController::class);
+            Route::post("/atelier/confirm/{atelier}", [\App\Http\Controllers\Admin\AtelierController::class, "confirm"]);
+            Route::resource("cameraman", \App\Http\Controllers\Admin\CameramanController::class);
+            Route::post("/cameraman/confirm/{cameraman}", [\App\Http\Controllers\Admin\CameramanController::class, "confirm"]);
+            Route::post("/cameraman/reset-password/{cameraman}", [\App\Http\Controllers\Admin\CameramanController::class, "resetPassword"]);
+            Route::get('senf-admins', [\App\Http\Controllers\Admin\SenfAdminController::class, 'index']);
+            Route::post('senf-admins', [\App\Http\Controllers\Admin\SenfAdminController::class, 'store']);
+            Route::put('senf-admins/{user}', [\App\Http\Controllers\Admin\SenfAdminController::class, 'update']);
+            Route::delete('senf-admins/{user}', [\App\Http\Controllers\Admin\SenfAdminController::class, 'destroy']);
+        });
 
         Route::get('shops', [\App\Http\Controllers\Admin\ShopSmsQuotaController::class, 'index']);
         Route::put('shops/{atelier}', [\App\Http\Controllers\Admin\ShopSmsQuotaController::class, 'update']);
@@ -819,11 +828,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         Route::put('product-plans/{productPlan}', [\App\Http\Controllers\Admin\ProductPlanController::class, 'update']);
         Route::get('product-plan-orders', [\App\Http\Controllers\Admin\ProductPlanOrderController::class, 'index']);
 
-        Route::resource("cameraman", \App\Http\Controllers\Admin\CameramanController::class);
-        Route::post("/cameraman/confirm/{cameraman}", [\App\Http\Controllers\Admin\CameramanController::class, "confirm"]);
-        Route::post("/cameraman/reset-password/{cameraman}", [\App\Http\Controllers\Admin\CameramanController::class, "resetPassword"]);
-
-        Route::middleware(['city.access', 'senf.schema'])->group(function () {
+        Route::middleware(['senf.admin', 'city.access', 'senf.schema'])->group(function () {
             Route::resource("ceremony", \App\Http\Controllers\Admin\CeremonyController::class);
             Route::post("/ceremony/confirm/{ceremony}", [\App\Http\Controllers\Admin\CeremonyController::class, "confirm"]);
 
@@ -879,7 +884,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
 
     Route::name('cameraman.')->prefix('cameraman')->middleware(['senf.schema'])->group(function () {
         Route::resource("leave", \App\Http\Controllers\Cameraman\LeaveController::class);
-        Route::resource("ceremony", \App\Http\Controllers\Cameraman\CeremonyController::class)->only(['index']);
+        Route::resource("ceremony", \App\Http\Controllers\Cameraman\CeremonyController::class)->only(['index', 'show']);
         Route::post("/profile/reset-password", [\App\Http\Controllers\Cameraman\ProfileController::class, "resetPassword"]);
     });
 
@@ -897,7 +902,7 @@ Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
     if (! $user instanceof \App\Models\User) {
         return $user;
     }
-    $user->load(['roles', 'atelier']);
+    $user->load(['roles', 'atelier', 'city']);
     $shopFields = \App\Services\ShopStaffAccess::sessionFields($user);
     $userArr = $user->toArray();
     if (isset($userArr['atelier']) && is_array($userArr['atelier'])) {

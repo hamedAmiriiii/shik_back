@@ -69,7 +69,7 @@ class ShopPackageController extends Controller
         if (! $actor instanceof User) {
             abort(response()->json(['message' => 'لطفاً وارد شوید.'], 401));
         }
-        if (! $actor->roles()->where('id', User::USER_TYPE_KEY['ادمین'])->exists()) {
+        if (! \App\Services\ShopStaffAccess::isPlatformAdmin($actor)) {
             abort(response()->json(['message' => 'فقط ادمین می‌تواند قیمت پکیج منو را مدیریت کند.'], 403));
         }
 

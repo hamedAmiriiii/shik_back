@@ -399,6 +399,8 @@ class AuthController extends Controller
             ], 401);
         }
 
+        \App\Support\SenfAkasiAccess::ensureSuperAdminRole($user);
+
         $userProject = \Illuminate\Support\Facades\Schema::hasColumn('users', 'project_type')
             ? \App\Support\ProjectType::normalize($user->project_type)
             : \App\Support\ProjectType::SHOP;
@@ -470,7 +472,7 @@ class AuthController extends Controller
 
         $token = $user->createToken('myapptoken')->plainTextToken;
 
-        $user->load(['roles', 'atelier']);
+        $user->load(['roles', 'atelier', 'city']);
 
         $shopFields = \App\Services\ShopStaffAccess::sessionFields($user);
         $userArr = $user->toArray();

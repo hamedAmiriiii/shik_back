@@ -2,54 +2,51 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Ceremony;
+use App\Models\Garden;
+use App\Models\Leave;
+use App\Models\Talar;
+use App\Models\User;
+use App\Support\SenfAkasiAccess;
 use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 
 class CheckCityAccess
 {
-    /**
-     * Handle an incoming request.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @param  \Closure  $next
-     * @return mixed
-     */
     public function handle(Request $request, Closure $next)
     {
         $user = $request->user();
-        
-        // If user is not authenticated or is an admin, allow access
-        if (!$user || $user->hasRole('ادمین')) {
+        SenfAkasiAccess::ensureSenfAdmin($user);
+
+        if (SenfAkasiAccess::isSenfSuperAdmin($user)) {
             return $next($request);
         }
 
-        // Get the resource from the route parameters
-        $route = $request->route();
-        $parameters = $route->parameters();
-        
-        // Check if the resource has city_id and if it matches the admin's city_id
-        foreach (['talar', 'garden', 'ceremony'] as $resource) {
-            if (isset($parameters[$resource]) && $parameters[$resource]) {
-                $model = $parameters[$resource];
-                
-                // If model has city_id and it doesn't match the admin's city_id, deny access
-                if (isset($model->city_id) && $model->city_id !== $user->city_id) {
-                    return response()->json([
-                        'message' => 'شما مجوز دسترسی به این منبع را ندارید.'
-                    ], 403);
-                }
-                
-                // For ceremony, check related models (talar and garden)
-                if ($resource === 'ceremony') {
-                    if (($model->talar && $model->talar->city_id !== $user->city_id) || 
-                        ($model->garden && $model->garden->city_id !== $user->city_id)) {
-                        return response()->json([
-                            'message' => 'شما مجوز دسترسی به این مراسم را ندارید.'
-                        ], 403);
-                    }
-                }
+        $parameters = $request->route()?->parameters() ?? [];
+
+        foreach (['atelier', 'cameraman'] as $resource) {
+            $model = $parameters[$resource] ?? null;
+            if ($model instanceof User) {
+                SenfAkasiAccess::assertCityAccess($user, $model->city_id);
             }
+        }
+
+        foreach (['talar' => Talar::class, 'garden' => Garden::class] as $resource => $class) {
+            $model = $parameters[$resource] ?? null;
+            if ($model instanceof $class) {
+                SenfAkasiAccess::assertCityAccess($user, $model->city_id);
+            }
+        }
+
+        $ceremony = $parameters['ceremony'] ?? null;
+        if ($ceremony instanceof Ceremony) {
+            SenfAkasiAccess::assertCeremonyCityAccess($user, $ceremony);
+        }
+
+        $leave = $parameters['leave'] ?? null;
+        if ($leave instanceof Leave) {
+            $leave->loadMissing('user');
+            SenfAkasiAccess::assertCityAccess($user, $leave->user->city_id ?? null, 'شما مجوز دسترسی به این مرخصی را ندارید.');
         }
 
         return $next($request);

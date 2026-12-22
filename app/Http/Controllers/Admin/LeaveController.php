@@ -22,10 +22,11 @@ class LeaveController extends Controller
         $searchDataModel = json_decode($request->input('searchFilterModel'));
         $user = auth()->user();
         
+        $cityId = \App\Support\SenfAkasiAccess::scopedCityId($user, $request);
         $leaves = Leave::with(['user'])
-            ->when($user->city_id, function($query) use ($user) {
-                $query->whereHas('user', function($q) use ($user) {
-                    $q->where('city_id', $user->city_id);
+            ->when($cityId, function($query) use ($cityId) {
+                $query->whereHas('user', function($q) use ($cityId) {
+                    $q->where('city_id', $cityId);
                 });
             })
             ->search($searchDataModel)
@@ -76,6 +77,7 @@ class LeaveController extends Controller
     public function show(Leave $leave): \Illuminate\Http\Response
     {
         $leave->load('user');
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $leave->user->city_id ?? null, 'شما مجوز دسترسی به این مرخصی را ندارید.');
         return response($leave);
     }
 
@@ -88,6 +90,8 @@ class LeaveController extends Controller
      */
     public function update(Request $request, Leave $leave): \Illuminate\Http\Response
     {
+        $leave->loadMissing('user');
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $leave->user->city_id ?? null, 'شما مجوز دسترسی به این مرخصی را ندارید.');
         $request->validate([
             'date_from.year' => 'required',
             'date_from.month' => 'required',
@@ -119,6 +123,8 @@ class LeaveController extends Controller
      */
     public function confirm(Request $request,Leave $leave): \Illuminate\Http\Response
     {
+        $leave->loadMissing('user');
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $leave->user->city_id ?? null, 'شما مجوز دسترسی به این مرخصی را ندارید.');
         $request->validate([
             "status" => "required|numeric|max:3|digits:1"
         ]);
@@ -140,6 +146,8 @@ class LeaveController extends Controller
      */
     public function destroy(Leave $leave): \Illuminate\Http\Response
     {
+        $leave->loadMissing('user');
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $leave->user->city_id ?? null, 'شما مجوز دسترسی به این مرخصی را ندارید.');
         $leave->delete();
         return response([
             'message' => 'حذف با موفقیت انجام شد'

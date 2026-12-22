@@ -28,11 +28,11 @@ class CameramanController extends Controller
                 User::USER_TYPE_KEY["فیلم بردار هوایی"],
                 User::USER_TYPE_KEY["عکاس"]
             ]);
-        })->with(['atelier', 'roles']);
+        })->with(['atelier', 'roles', 'city']);
 
-        // فیلتر شهر برای همه کاربران (حتی ادمین‌ها) اعمال می‌شود
-        if ($user->city_id) {
-            $query->where('city_id', $user->city_id);
+        $cityId = \App\Support\SenfAkasiAccess::scopedCityId($user, $request);
+        if ($cityId) {
+            $query->where('city_id', $cityId);
         }
 
         // اگر جستجو وجود داشت، اعمال می‌شود
@@ -61,7 +61,10 @@ class CameramanController extends Controller
      */
     public function store(Request $request): \Illuminate\Http\Response
     {
+        $cityId = \App\Support\SenfAkasiAccess::resolveWriteCityId($request, auth()->user());
         $request['type'] = User::USER_TYPE_KEY["فیلم بردار"];
+        $request['city_id'] = $cityId;
+        $request['project_type'] = \App\Support\ProjectType::SENF;
         return (new AuthController)->register($request);
     }
 
@@ -73,6 +76,7 @@ class CameramanController extends Controller
      */
     public function show(User $cameraman): \Illuminate\Http\Response
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $cameraman->city_id);
         $cameraman->load('atelier');
         return response($cameraman);
     }
@@ -86,6 +90,7 @@ class CameramanController extends Controller
      */
     public function update(Request $request, User $cameraman)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $cameraman->city_id);
         $fields = $request->validate([
             'name' => 'required|string',
             'last_name' => 'required|string',
@@ -115,6 +120,7 @@ class CameramanController extends Controller
      */
     public function confirm(Request $request, User $cameraman): \Illuminate\Http\Response
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $cameraman->city_id);
         $request->validate([
             "status" => "required|numeric|max:3|digits:1",
             "role" => "required|numeric|max:5|digits:1"
@@ -138,6 +144,7 @@ class CameramanController extends Controller
      */
     public function destroy(User $cameraman)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $cameraman->city_id);
         $cameraman->atelier()->delete();
         $cameraman->roles()->detach();
         $cameraman->delete();

@@ -256,7 +256,7 @@ trait ResolvesShopAtelierId
         $actor = $this->shopRequestActor($request);
 
         return $actor instanceof User
-            && $actor->roles()->where('id', User::USER_TYPE_KEY['ادمین'])->exists();
+            && \App\Services\ShopStaffAccess::isPlatformAdmin($actor);
     }
 
     protected function assertShopAccessActive(int $atelierId): void

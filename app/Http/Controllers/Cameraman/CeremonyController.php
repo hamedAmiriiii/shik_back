@@ -18,8 +18,14 @@ class CeremonyController extends Controller
     public function index(Request $request)
     {
         $user = Auth::user();
-        $query = Ceremony::whereHas('cameraman', function($q) use ($user) {
-                $q->where('user_id', $user->id);
+        $query = Ceremony::where(function ($assigned) use ($user) {
+                $assigned->whereHas('cameraman', function ($q) use ($user) {
+                    $q->where('user_id', $user->id);
+                })->orWhereHas('photographer', function ($q) use ($user) {
+                    $q->where('user_id', $user->id);
+                })->orWhereHas('airCameraman', function ($q) use ($user) {
+                    $q->where('user_id', $user->id);
+                });
             })
             ->with(['talar', 'garden', 'atelier']);
         
@@ -46,5 +52,21 @@ class CeremonyController extends Controller
         
         $ceremonies = $query->orderBy('date', 'desc')->paginate();
         return response()->json($ceremonies);
+    }
+
+    public function show(Ceremony $ceremony)
+    {
+        $user = Auth::user();
+        $assigned = $ceremony->cameraman()->where('users.id', $user->id)->exists()
+            || $ceremony->photographer()->where('users.id', $user->id)->exists()
+            || $ceremony->airCameraman()->where('users.id', $user->id)->exists();
+
+        if (! $assigned) {
+            return response()->json(['message' => 'شما مجوز دسترسی به این مراسم را ندارید.'], 403);
+        }
+
+        $ceremony->load(['womanCameraman', 'manCameraman', 'womanPhotographer', 'manPhotographer', 'womanAirCameraman', 'manAirCameraman', 'talar', 'garden', 'atelier']);
+
+        return response($ceremony);
     }
 }

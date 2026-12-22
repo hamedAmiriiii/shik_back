@@ -21,13 +21,11 @@ class AtelierController extends Controller
     {
         $user = auth()->user();
         
-        $query = \App\Support\SenfAkasiAccess::senfGuildUserQuery()->with(['atelier', 'roles']);
+        $query = \App\Support\SenfAkasiAccess::senfGuildUserQuery()->with(['atelier', 'roles', 'city']);
 
-        // فیلتر شهر برای همه کاربران (حتی ادمین‌ها) اعمال می‌شود
-        if ($user->city_id) {
-            $query->whereHas('atelier', function($q) use ($user) {
-                $q->where('city_id', $user->city_id);
-            });
+        $cityId = \App\Support\SenfAkasiAccess::scopedCityId($user, $request);
+        if ($cityId) {
+            $query->where('city_id', $cityId);
         }
 
         // جستجو
@@ -60,24 +58,21 @@ class AtelierController extends Controller
      */
     public function store(Request $request)
     {
+        $cityId = \App\Support\SenfAkasiAccess::resolveWriteCityId($request, auth()->user());
         $request->merge([
             'type' => [User::USER_TYPE_KEY['فروشگاه']],
             'project_type' => \App\Support\ProjectType::SENF,
+            'city_id' => $cityId,
         ]);
         $response = (new AuthController)->register($request);
         
-        // If the user was created successfully, update their city_id
         if ($response->getStatusCode() === 201) {
             $userData = json_decode($response->content(), true);
             $user = User::find($userData['user']['id']);
             
-            if ($user && auth()->user()->city_id) {
-                $user->update(['city_id' => auth()->user()->city_id]);
-                
-                // Reload the user with updated data
-                $user->load('atelier', 'roles');
-                
-                // Return the updated user data
+            if ($user) {
+                $user->update(['city_id' => $cityId]);
+                $user->load('atelier', 'roles', 'city');
                 return response($user, 201);
             }
         }
@@ -93,6 +88,7 @@ class AtelierController extends Controller
      */
     public function show(User $atelier)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $atelier->city_id);
         $atelier["atelier"] = $atelier->atelier()->first();
         return response($atelier);
     }
@@ -106,6 +102,7 @@ class AtelierController extends Controller
      */
     public function update(Request $request, User $atelier)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $atelier->city_id);
         $request["type"] = 2;
         $fields = $request->validate([
             'name' => 'required|string',
@@ -143,6 +140,7 @@ class AtelierController extends Controller
      * @return \Illuminate\Http\Response
      */
     public function confirm(Request $request , User $atelier){
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $atelier->city_id);
         $request->validate([
             "status" => "required|numeric|max:3|digits:1"
         ]);
@@ -165,6 +163,7 @@ class AtelierController extends Controller
      */
     public function destroy(User $atelier)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $atelier->city_id);
         $atelier->atelier()->delete();
         $atelier->roles()->detach();
         $atelier->delete();

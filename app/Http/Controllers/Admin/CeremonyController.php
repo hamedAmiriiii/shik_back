@@ -25,25 +25,28 @@ class CeremonyController extends Controller
         $query = Ceremony::query()
             ->with(['talar', 'garden', 'atelier']);
 
-        // فیلتر شهر برای همه کاربران (حتی ادمین‌ها) اعمال می‌شود
-        if ($user->city_id) {
-            $query->whereHas('talar', function($q) use ($user) {
-                $q->where('city_id', $user->city_id);
-            })->orWhereHas('garden', function($q) use ($user) {
-                $q->where('city_id', $user->city_id);
+        $cityId = \App\Support\SenfAkasiAccess::scopedCityId($user, $request);
+        if ($cityId) {
+            $query->where(function ($cityQuery) use ($cityId) {
+                $cityQuery->whereHas('talar', function ($q) use ($cityId) {
+                    $q->where('city_id', $cityId);
+                })->orWhereHas('garden', function ($q) use ($cityId) {
+                    $q->where('city_id', $cityId);
+                });
             });
         }
 
-        // اگر جستجو وجود داشت، اعمال می‌شود
         if ($searchDataModel) {
-            if (is_object($searchDataModel)) {
-                if (isset($searchDataModel->groom_full_name)) {
-                    $query->where('groom_full_name', 'like', '%' . $searchDataModel->groom_full_name . '%');
+            $query->where(function ($searchQuery) use ($searchDataModel) {
+                if (is_object($searchDataModel)) {
+                    if (isset($searchDataModel->groom_full_name)) {
+                        $searchQuery->where('groom_full_name', 'like', '%' . $searchDataModel->groom_full_name . '%');
+                    }
+                    if (isset($searchDataModel->groom_phone)) {
+                        $searchQuery->orWhere('groom_phone', 'like', '%' . $searchDataModel->groom_phone . '%');
+                    }
                 }
-                if (isset($searchDataModel->groom_phone)) {
-                    $query->orWhere('groom_phone', 'like', '%' . $searchDataModel->groom_phone . '%');
-                }
-            }
+            });
         }
 
         $ceremonies = $query->orderBy('id', 'desc')->paginate();
@@ -146,6 +149,7 @@ class CeremonyController extends Controller
      */
     public function show(Ceremony $ceremony)
     {
+        \App\Support\SenfAkasiAccess::assertCeremonyCityAccess(auth()->user(), $ceremony);
         $ceremony->load(['womanCameraman', 'manCameraman', 'womanPhotographer', 'manPhotographer', 'womanAirCameraman', 'manAirCameraman']);
         return response($ceremony);
     }
@@ -159,6 +163,7 @@ class CeremonyController extends Controller
      */
     public function update(Request $request, Ceremony $ceremony)
     {
+        \App\Support\SenfAkasiAccess::assertCeremonyCityAccess(auth()->user(), $ceremony);
         $request->validate([
             "talar_id" => "required|numeric|exists:talars,id",
             "garden_id" => "required|numeric|exists:gardens,id",
@@ -211,6 +216,7 @@ class CeremonyController extends Controller
      */
     public function confirm(Request $request, Ceremony $ceremony): \Illuminate\Http\Response
     {
+        \App\Support\SenfAkasiAccess::assertCeremonyCityAccess(auth()->user(), $ceremony);
         $request->validate([
             "status" => "required|numeric|max:3|digits:1"
         ]);
@@ -269,6 +275,7 @@ class CeremonyController extends Controller
      */
     public function destroy(Ceremony $ceremony)
     {
+        \App\Support\SenfAkasiAccess::assertCeremonyCityAccess(auth()->user(), $ceremony);
         $ceremony->delete();
         return response([
             'message' => "حذف با موفقیت انجام شد"

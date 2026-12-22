@@ -17,12 +17,22 @@ class LogSmsController extends Controller
      */
     public function index(Request $request)
     {
-        $this->requirePlatformAdmin($request);
+        $isSenf = strtolower((string) $request->input('project_type', '')) === ProjectType::SENF;
+        $actor = $this->requireSmsAdmin($request, $isSenf);
 
         $query = LogSms::query()->with('creator:id,name');
 
-        if (strtolower((string) $request->input('project_type', '')) === ProjectType::SENF) {
+        if ($isSenf) {
             $this->scopeSenfSms($query);
+            $cityId = SenfAkasiAccess::scopedCityId($actor, $request);
+            if ($cityId) {
+                $phones = SenfAkasiAccess::senfPhonesForCity($cityId);
+                if ($phones === []) {
+                    $query->whereRaw('1 = 0');
+                } else {
+                    $query->whereIn('receivers', $phones);
+                }
+            }
         }
 
         $searchDataModel = json_decode((string) $request->input('searchFilterModel'));
@@ -63,7 +73,7 @@ class LogSmsController extends Controller
         return response($query->orderByDesc('id')->paginate($perPage));
     }
 
-    protected function requirePlatformAdmin(Request $request): User
+    protected function requireSmsAdmin(Request $request, bool $senf): User
     {
         $actor = $this->shopRequestActor($request);
         if ($actor instanceof Customer) {
@@ -72,7 +82,12 @@ class LogSmsController extends Controller
         if (! $actor instanceof User) {
             abort(response()->json(['message' => 'لطفاً وارد شوید.'], 401));
         }
-        if (! $actor->roles()->where('id', User::USER_TYPE_KEY['ادمین'])->exists()) {
+        if ($senf) {
+            SenfAkasiAccess::ensureSenfAdmin($actor);
+
+            return $actor;
+        }
+        if (! \App\Services\ShopStaffAccess::isPlatformAdmin($actor)) {
             abort(response()->json(['message' => 'فقط ادمین سامانه می‌تواند کدهای دوعاملی را ببیند.'], 403));
         }
 

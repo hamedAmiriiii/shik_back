@@ -17,9 +17,9 @@ class GardenController extends Controller
     {
         $query = Garden::query();
         
-        // If user is not a super admin, filter by city
-        if (!auth()->user()->hasRole('super-admin') && auth()->user()->city_id) {
-            $query->where('city_id', auth()->user()->city_id);
+        $cityId = \App\Support\SenfAkasiAccess::scopedCityId(auth()->user(), $request);
+        if ($cityId) {
+            $query->where('city_id', $cityId);
         }
         
         // جستجو بر اساس searchFilterModel
@@ -59,11 +59,7 @@ class GardenController extends Controller
             "name" => "required|string|max:255",
             "phone" => "required|numeric|digits:11"
         ]);
-        
-        // Add city_id from authenticated user
-        if (auth()->check() && auth()->user()->city_id) {
-            $fields['city_id'] = auth()->user()->city_id;
-        }
+        $fields['city_id'] = \App\Support\SenfAkasiAccess::resolveWriteCityId($request, auth()->user());
         
         $garden = Garden::create($fields);
         return response($garden, 201);
@@ -77,6 +73,7 @@ class GardenController extends Controller
      */
     public function show(Garden $garden)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $garden->city_id);
         return response($garden);
     }
 
@@ -93,13 +90,9 @@ class GardenController extends Controller
             "name" => "required|string|max:255",
             "phone" => "required|numeric|digits:11"
         ]);
-        
-        // Only allow updating city_id if user is admin
-        if (auth()->user()->hasRole('ادمین') && $request->has('city_id')) {
-            $fields['city_id'] = $request->input('city_id');
-        } elseif (auth()->user()->city_id) {
-            // Non-admin users can't change the city_id
-            $fields['city_id'] = $garden->city_id;
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $garden->city_id);
+        if (\App\Support\SenfAkasiAccess::isSenfSuperAdmin(auth()->user()) && $request->filled('city_id')) {
+            $fields['city_id'] = (int) $request->input('city_id');
         }
         
         $garden->update($fields);
@@ -113,6 +106,7 @@ class GardenController extends Controller
      */
     public function confirm(Request $request,Garden $garden): \Illuminate\Http\Response
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $garden->city_id);
         $request->validate([
             "status" => "required|numeric|max:3|digits:1"
         ]);
@@ -130,6 +124,7 @@ class GardenController extends Controller
      */
     public function destroy(Garden $garden)
     {
+        \App\Support\SenfAkasiAccess::assertCityAccess(auth()->user(), $garden->city_id);
         $garden->delete();
         return response([
             'message' => 'حذف با موفقیت انجام شد'

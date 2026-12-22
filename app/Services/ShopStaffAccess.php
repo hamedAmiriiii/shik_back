@@ -25,7 +25,18 @@ class ShopStaffAccess
             return false;
         }
 
-        return $user->roles()->where('id', User::USER_TYPE_KEY['ادمین'])->exists();
+        if (! $user->roles()->where('id', User::USER_TYPE_KEY['ادمین'])->exists()
+            && ! \App\Support\SenfAkasiAccess::isSenfSuperAdmin($user)) {
+            return false;
+        }
+        if (\App\Support\SenfAkasiAccess::isSenfSuperAdmin($user)) {
+            return true;
+        }
+        if (\App\Support\SenfAkasiAccess::isSenfCityAdmin($user)) {
+            return false;
+        }
+
+        return true;
     }
 
     public static function isOwner(?User $user): bool
