@@ -21,9 +21,7 @@ class AtelierController extends Controller
     {
         $user = auth()->user();
         
-        $query = User::whereHas("roles", function($q) {
-            $q->where('id', User::USER_TYPE_KEY["فروشگاه"]);
-        })->with(['atelier', 'roles']);
+        $query = \App\Support\SenfAkasiAccess::senfGuildUserQuery()->with(['atelier', 'roles']);
 
         // فیلتر شهر برای همه کاربران (حتی ادمین‌ها) اعمال می‌شود
         if ($user->city_id) {
@@ -62,7 +60,10 @@ class AtelierController extends Controller
      */
     public function store(Request $request)
     {
-        $request->merge(['type' => [User::USER_TYPE_KEY['فروشگاه']]]);
+        $request->merge([
+            'type' => [User::USER_TYPE_KEY['فروشگاه']],
+            'project_type' => \App\Support\ProjectType::SENF,
+        ]);
         $response = (new AuthController)->register($request);
         
         // If the user was created successfully, update their city_id

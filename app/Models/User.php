@@ -179,4 +179,9 @@ class User extends Authenticatable
     {
         return $this->projectType() === ProjectType::OIL;
     }
+
+    public function isSenfProject(): bool
+    {
+        return $this->projectType() === ProjectType::SENF;
+    }
 }

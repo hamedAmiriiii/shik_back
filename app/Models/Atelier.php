@@ -22,16 +22,18 @@ class Atelier extends Model
         static::created(function (Atelier $atelier) {
             Setting::ensureDefaultsForAtelier((int) $atelier->id);
 
-            $isOil = Schema::hasColumn('ateliers', 'project_type')
-                && ProjectType::normalize($atelier->project_type ?? null) === ProjectType::OIL;
+            $projectType = Schema::hasColumn('ateliers', 'project_type')
+                ? ProjectType::normalize($atelier->project_type ?? null)
+                : ProjectType::SHOP;
+            $isNonShop = in_array($projectType, [ProjectType::OIL, ProjectType::SENF], true);
 
-            if (! $isOil) {
+            if (! $isNonShop) {
                 ShopAccount::ensureDefaultsForAtelier((int) $atelier->id);
                 ChartOfAccountsSeeder::ensureForAtelier((int) $atelier->id);
                 \App\Services\ShopBeneficiaryService::ensureUnknownCreditor((int) $atelier->id);
             }
 
-            if ($atelier->shop_access_starts_at === null && $atelier->shop_access_ends_at === null) {
+            if (! $isNonShop && $atelier->shop_access_starts_at === null && $atelier->shop_access_ends_at === null) {
                 $atelier->forceFill(static::trialAccessAttributes())->saveQuietly();
             }
         });
@@ -209,6 +211,11 @@ class Atelier extends Model
     public function isOilProject(): bool
     {
         return $this->projectType() === ProjectType::OIL;
+    }
+
+    public function isSenfProject(): bool
+    {
+        return $this->projectType() === ProjectType::SENF;
     }
 
     public function oilIntervalKm(): int

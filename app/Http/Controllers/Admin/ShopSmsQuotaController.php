@@ -45,6 +45,13 @@ class ShopSmsQuotaController extends Controller
             ])
             ->orderByDesc('ateliers.id');
 
+        if (Schema::hasColumn('ateliers', 'project_type')) {
+            $query->where(function ($q) {
+                $q->whereNull('ateliers.project_type')
+                    ->orWhere('ateliers.project_type', '!=', \App\Support\ProjectType::SENF);
+            });
+        }
+
         if (Schema::hasColumn('ateliers', 'unlimited_products')) {
             $query->addSelect('ateliers.unlimited_products');
         }

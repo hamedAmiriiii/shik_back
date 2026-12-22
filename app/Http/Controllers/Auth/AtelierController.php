@@ -17,8 +17,10 @@ class AtelierController extends Controller
      */
     public function index()
     {
-        $atelier = Atelier::whereHas("user.roles", function (Builder $query) {
-            $query->where('role_id', User::USER_TYPE_KEY["فروشگاه"])->where("status" , StatusEnum::STATUS_KEYS['تایید شده']);
+        $atelier = Atelier::whereHas("user", function (Builder $query) {
+            $query->whereIn('id', \App\Support\SenfAkasiAccess::senfGuildUserQuery()->select('users.id'));
+        })->whereHas("user.roles", function (Builder $query) {
+            $query->where('role_id', User::USER_TYPE_KEY["فروشگاه"])->where("status", StatusEnum::STATUS_KEYS['تایید شده']);
         })->get();
         return response($atelier);
     }

@@ -78,7 +78,8 @@ class AuthController extends Controller
     public function register(Request $request)
     {
         $types = array_map('intval', (array) $request->input('type', []));
-        $includesShop = in_array(User::USER_TYPE_KEY['فروشگاه'], $types, true);
+        $includesShop = \App\Support\SenfAkasiAccess::isShopRegistration($request, $types);
+        $includesSenf = \App\Support\SenfAkasiAccess::isSenfRegistration($request, $types);
 
         if ($includesShop) {
             $rules = [
@@ -134,6 +135,10 @@ class AuthController extends Controller
                 'birth_certificate' => 'required|string',
                 'tech_certificate' => 'required_if:type,' . User::USER_TYPE_KEY['فیلم بردار'] . '|string',
                 'national_cart' => 'required|string',
+                'atelier_name' => 'nullable|string|max:255',
+                'atelier_code' => 'nullable|string|max:50',
+                'atelier_address' => 'nullable|string|max:255',
+                'business_license' => 'nullable|string',
             ]);
         }
 
@@ -172,7 +177,9 @@ class AuthController extends Controller
                 'national_cart' => $this->saveImageField($request, 'national_cart', $nationalCode . '/national_cart.jpeg'),
             ];
             if (\Illuminate\Support\Facades\Schema::hasColumn('users', 'project_type')) {
-                $userPayload['project_type'] = \App\Support\ProjectType::SHOP;
+                $userPayload['project_type'] = $includesSenf
+                    ? \App\Support\ProjectType::SENF
+                    : \App\Support\ProjectType::SHOP;
             }
             $user = User::create($userPayload);
         }
@@ -185,7 +192,7 @@ class AuthController extends Controller
             $user->save();
         }
 
-        if (in_array(User::USER_TYPE_KEY['فروشگاه'], array_map('intval', (array) $request->input('type', [])), true)) {
+        if ($includesShop) {
             $atelierCode = $fields['atelier_code'] ?? $this->generateUniqueAtelierCode($fields['atelier_name'], (string) $fields['phone']);
             $address = $fields['atelier_address'] ?? '—';
             $businessLicense = $this->saveImageField(
@@ -271,6 +278,34 @@ class AuthController extends Controller
                     'raw' => $request->input('marketer_code') ?? $request->input('mref'),
                 ]);
             }
+        } elseif ($includesSenf && in_array(User::USER_TYPE_KEY['فروشگاه'], array_map('intval', (array) $request->input('type', [])), true)) {
+            $atelierCode = $fields['atelier_code'] ?? $this->generateUniqueAtelierCode($fields['atelier_name'] ?? $fields['name'], (string) $fields['phone']);
+            $address = $fields['atelier_address'] ?? '—';
+            $businessLicense = $this->saveImageField(
+                $request,
+                'business_license',
+                $nationalCode . '/business_license.jpeg'
+            );
+
+            $atelierPayload = [
+                'name' => $fields['atelier_name'] ?? ($fields['name'] . ' ' . $fields['last_name']),
+                'code' => $atelierCode,
+                'address' => $address,
+                'business_license' => $businessLicense,
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('ateliers', 'project_type')) {
+                $atelierPayload['project_type'] = \App\Support\ProjectType::SENF;
+            }
+            $atelier = Atelier::create($atelierPayload);
+            $userUpdates = [
+                'atelier_id' => $atelier->id,
+            ];
+            if (\Illuminate\Support\Facades\Schema::hasColumn('users', 'project_type')) {
+                $userUpdates['project_type'] = \App\Support\ProjectType::SENF;
+            }
+            $user->update($userUpdates);
+        } elseif ($includesSenf && \Illuminate\Support\Facades\Schema::hasColumn('users', 'project_type')) {
+            $user->update(['project_type' => \App\Support\ProjectType::SENF]);
         }
 
         $user->load(['roles', 'atelier']);
@@ -367,21 +402,52 @@ class AuthController extends Controller
         $userProject = \Illuminate\Support\Facades\Schema::hasColumn('users', 'project_type')
             ? \App\Support\ProjectType::normalize($user->project_type)
             : \App\Support\ProjectType::SHOP;
-        $requestedProject = \App\Support\ProjectType::normalize($request->input('project_type'));
-        if ($userProject !== $requestedProject) {
-            if ($userProject === \App\Support\ProjectType::OIL) {
+        $requestedSenf = \App\Support\SenfAkasiAccess::requested($request);
+        $requestedProject = $requestedSenf
+            ? \App\Support\ProjectType::SENF
+            : \App\Support\ProjectType::normalize($request->input('project_type'));
+
+        if ($requestedSenf) {
+            if (\App\Support\SenfAkasiAccess::isOilAccount($user)) {
                 return response([
                     'message' => 'این حساب مربوط به تعویض روغن است. از مسیر /oil وارد شوید.',
                 ], 403);
             }
+            if (! \App\Support\SenfAkasiAccess::isSenfAccount($user)) {
+                return response([
+                    'message' => 'این حساب مربوط به فروشگاه است. از مسیر /admin وارد شوید.',
+                ], 403);
+            }
+        } else {
+            if ($userProject !== $requestedProject) {
+                if ($userProject === \App\Support\ProjectType::OIL) {
+                    return response([
+                        'message' => 'این حساب مربوط به تعویض روغن است. از مسیر /oil وارد شوید.',
+                    ], 403);
+                }
 
-            return response([
-                'message' => 'این حساب مربوط به فروشگاه است، نه تعویض روغن.',
-            ], 403);
+                if ($userProject === \App\Support\ProjectType::SENF) {
+                    return response([
+                        'message' => 'این حساب مربوط به صنف عکاسی است. از مسیر /main وارد شوید.',
+                    ], 403);
+                }
+
+                return response([
+                    'message' => 'این حساب مربوط به فروشگاه است، نه تعویض روغن.',
+                ], 403);
+            }
+
+            if (\App\Support\SenfAkasiAccess::isSenfAccount($user)
+                && ! \App\Support\SenfAkasiAccess::isShopAccount($user)
+                && ! \App\Support\SenfAkasiAccess::isPlatformAdmin($user)) {
+                return response([
+                    'message' => 'این حساب مربوط به صنف عکاسی است. از مسیر /main وارد شوید.',
+                ], 403);
+            }
         }
 
         $isAuditor = \App\Services\ShopStaffAccess::isAuditor($user);
-        if ($isAuditor) {
+        if (! $requestedSenf && $isAuditor) {
             $auditorError = \App\Services\ShopAuditorAccess::prepareLogin($user);
             if ($auditorError !== null) {
                 return response(['message' => $auditorError, 'error' => $auditorError], 403);
@@ -389,7 +455,7 @@ class AuthController extends Controller
         }
 
         // وضعیت اعتبار فروشگاه در پاسخ (برای نمایش در فرانت) — ورود مسدود نمی‌شود
-        $loginError = \App\Services\ShopStaffAccess::assertStaffMayLogin($user);
+        $loginError = $requestedSenf ? null : \App\Services\ShopStaffAccess::assertStaffMayLogin($user);
         if ($loginError !== null) {
             return response(['message' => $loginError, 'error' => $loginError], 403);
         }

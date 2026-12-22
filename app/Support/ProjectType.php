@@ -8,13 +8,30 @@ class ProjectType
 
     public const OIL = 'oil';
 
+    public const SENF = 'senf';
+
     public static function normalize(?string $value): string
     {
-        return $value === self::OIL ? self::OIL : self::SHOP;
+        if ($value === self::OIL) {
+            return self::OIL;
+        }
+        if ($value === self::SENF) {
+            return self::SENF;
+        }
+
+        return self::SHOP;
     }
 
     public static function label(string $value): string
     {
-        return self::normalize($value) === self::OIL ? 'تعویض روغن' : 'فروشگاه';
+        $normalized = self::normalize($value);
+        if ($normalized === self::OIL) {
+            return 'تعویض روغن';
+        }
+        if ($normalized === self::SENF) {
+            return 'صنف عکاسی';
+        }
+
+        return 'فروشگاه';
     }
 }
