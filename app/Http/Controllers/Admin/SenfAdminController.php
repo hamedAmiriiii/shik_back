@@ -26,6 +26,22 @@ class SenfAdminController extends Controller
             $query->where('city_id', (int) $request->input('city_id'));
         }
 
+        $searchDataModel = json_decode((string) $request->input('searchFilterModel'));
+        if ($searchDataModel && is_object($searchDataModel)) {
+            $query->where(function ($q) use ($searchDataModel) {
+                if (! empty($searchDataModel->name)) {
+                    $q->where('name', 'like', '%'.$searchDataModel->name.'%')
+                        ->orWhere('last_name', 'like', '%'.$searchDataModel->name.'%');
+                }
+                if (! empty($searchDataModel->last_name)) {
+                    $q->orWhere('last_name', 'like', '%'.$searchDataModel->last_name.'%');
+                }
+                if (! empty($searchDataModel->phone)) {
+                    $q->orWhere('phone', 'like', '%'.$searchDataModel->phone.'%');
+                }
+            });
+        }
+
         $admins = $query->orderByDesc('id')->paginate();
 
         return response($admins);
@@ -58,6 +74,8 @@ class SenfAdminController extends Controller
             'national_code' => $this->uniqueNationalCode($phone),
             'national_cart' => '-',
             'birth_certificate' => '-',
+            'personality_image' => '-',
+            'tech_certificate' => '-',
             'shop_staff_role' => null,
         ];
         if (Schema::hasColumn('users', 'project_type')) {
@@ -68,6 +86,7 @@ class SenfAdminController extends Controller
         $user->roles()->syncWithoutDetaching([
             User::USER_TYPE_KEY['ادمین'] => ['status' => 'تایید شده'],
         ]);
+        \App\Services\SenfAdminSmsQuotaService::ensureGift($user->fresh());
         $user->load(['roles', 'city']);
 
         return response($user, 201);

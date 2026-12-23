@@ -55,6 +55,37 @@ class CityController extends Controller
         return response($cities);
     }
 
+    public function senfIndex(Request $request)
+    {
+        $cityIds = \App\Support\SenfAkasiAccess::cityIdsWithSenfAdmin();
+        if ($cityIds === []) {
+            return response([]);
+        }
+
+        $query = City::query()->whereIn('id', $cityIds);
+
+        $stateId = $request->query('state_id');
+        if ($stateId !== null && $stateId !== '') {
+            $state = \App\Models\State::query()
+                ->where('id', $stateId)
+                ->orWhere('code', $stateId)
+                ->first(['id', 'code']);
+
+            if ($state) {
+                $query->where(function ($q) use ($state) {
+                    $q->where('state_id', $state->id);
+                    if ($state->code !== null && (string) $state->code !== (string) $state->id) {
+                        $q->orWhere('state_id', $state->code);
+                    }
+                });
+            } else {
+                $query->where('state_id', $stateId);
+            }
+        }
+
+        return response($query->orderBy('name')->get());
+    }
+
     /**
      * Show the form for creating a new resource.
      *

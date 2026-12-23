@@ -58,6 +58,22 @@ class SmsTools
      */
     public static function sendSms(string $receivers, string $text, bool $writeSystemLog = true)
     {
+        $quotaUser = Auth::user();
+        if ($quotaUser instanceof \App\Models\User && \App\Services\SenfAdminSmsQuotaService::appliesTo($quotaUser)) {
+            try {
+                \App\Services\SenfAdminSmsQuotaService::deductForMessage($quotaUser, $text);
+            } catch (\App\Exceptions\InsufficientSenfAdminSmsQuotaException $e) {
+                return [
+                    'ok' => false,
+                    'quota_exhausted' => true,
+                    'sms_quota' => \App\Services\SenfAdminSmsQuotaService::summary($quotaUser),
+                    'required_sms_parts' => $e->required,
+                    'available_sms_parts' => $e->available,
+                    'message' => \App\Exceptions\InsufficientSenfAdminSmsQuotaException::sideEffectNotice(),
+                ];
+            }
+        }
+
         $otpCode = self::extractOtpCode($text);
         if ($otpCode !== null && SmsGatewayConfig::isMelipayamak()) {
             $shopName = self::extractShopNameFromOtpText($text);
@@ -75,6 +91,10 @@ class SmsTools
                 'receivers' => $receivers,
                 'creator_id' => Auth::id(),
             ]);
+        }
+
+        if ($quotaUser instanceof \App\Models\User && \App\Services\SenfAdminSmsQuotaService::appliesTo($quotaUser)) {
+            $result['sms_quota'] = \App\Services\SenfAdminSmsQuotaService::summary($quotaUser);
         }
 
         return $result;

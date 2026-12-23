@@ -503,6 +503,8 @@ class GatewayPaymentService
 
             if ($locked->type === GatewayPayment::TYPE_SMS_PACKAGE) {
                 $this->fulfillSms($locked);
+            } elseif ($locked->type === GatewayPayment::TYPE_SENF_SMS_PACKAGE) {
+                $this->fulfillSenfSms($locked);
             } elseif ($locked->type === GatewayPayment::TYPE_SHOP_PLAN) {
                 $this->fulfillShopPlan($locked);
             } elseif ($locked->type === GatewayPayment::TYPE_SHOP_PACKAGE) {
@@ -617,15 +619,19 @@ class GatewayPaymentService
      */
     protected function resolveItem(string $type, int $itemId, ?int $atelierId = null): array
     {
-        if ($type === GatewayPayment::TYPE_SMS_PACKAGE) {
+        if ($type === GatewayPayment::TYPE_SMS_PACKAGE || $type === GatewayPayment::TYPE_SENF_SMS_PACKAGE) {
             $package = SmsPackage::query()->active()->find($itemId);
             if (! $package) {
                 throw new RuntimeException('بسته پیامکی یافت نشد.');
             }
 
+            $label = $type === GatewayPayment::TYPE_SENF_SMS_PACKAGE
+                ? 'خرید بسته پیامکی صنف '
+                : 'خرید بسته پیامکی ';
+
             return [
                 (int) $package->price_rial,
-                'خرید بسته پیامکی '.$package->name,
+                $label.$package->name,
                 ['sms_count' => $package->sms_count, 'name' => $package->name],
             ];
         }
@@ -838,6 +844,25 @@ class GatewayPaymentService
             'reviewed_at' => now(),
             'admin_note' => 'پرداخت آنلاین ('.$payment->gateway.')'.($payment->authority ? ' / '.$payment->authority : ''),
         ]);
+    }
+
+    protected function fulfillSenfSms(GatewayPayment $payment): void
+    {
+        $count = (int) ($payment->meta['sms_count'] ?? 0);
+        if ($count <= 0) {
+            $package = SmsPackage::query()->find($payment->item_id);
+            $count = $package ? (int) $package->sms_count : 0;
+        }
+        if ($count <= 0) {
+            throw new RuntimeException('تعداد پیامک بسته نامعتبر است.');
+        }
+
+        $user = User::query()->find($payment->user_id);
+        if (! $user) {
+            throw new RuntimeException('ادمین شهری برای شارژ پیامک یافت نشد.');
+        }
+
+        SenfAdminSmsQuotaService::charge($user, $count);
     }
 
     protected function fulfillRepairSms(GatewayPayment $payment): void

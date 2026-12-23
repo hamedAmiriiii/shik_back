@@ -331,6 +331,62 @@ class SenfAkasiAccess
         return false;
     }
 
+    public static function senfCityAdminQuery()
+    {
+        $query = User::query()
+            ->whereNotNull('city_id')
+            ->where('city_id', '>', 0)
+            ->where('phone', '!=', self::SUPER_ADMIN_PHONE)
+            ->whereHas('roles', function ($q) {
+                $q->where('id', User::USER_TYPE_KEY['ادمین']);
+            });
+
+        if (Schema::hasColumn('users', 'project_type')) {
+            $query->where(function ($q) {
+                $q->whereNull('project_type')
+                    ->orWhere('project_type', '!=', ProjectType::OIL);
+            });
+            $query->where(function ($q) {
+                $q->where('project_type', ProjectType::SENF)
+                    ->orWhere(function ($legacy) {
+                        $legacy->where(function ($staff) {
+                            $staff->whereNull('shop_staff_role')
+                                ->orWhere('shop_staff_role', '');
+                        });
+                    });
+            });
+        } else {
+            $query->where(function ($staff) {
+                $staff->whereNull('shop_staff_role')
+                    ->orWhere('shop_staff_role', '');
+            });
+        }
+
+        return $query;
+    }
+
+    /**
+     * @return int[]
+     */
+    public static function cityIdsWithSenfAdmin(): array
+    {
+        return self::senfCityAdminQuery()
+            ->pluck('city_id')
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    public static function cityHasSenfAdmin(int $cityId): bool
+    {
+        if ($cityId <= 0) {
+            return false;
+        }
+
+        return self::senfCityAdminQuery()->where('city_id', $cityId)->exists();
+    }
+
     public static function senfGuildUserQuery()
     {
         $query = User::query()->whereHas('roles', function ($q) {

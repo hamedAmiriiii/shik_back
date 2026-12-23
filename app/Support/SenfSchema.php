@@ -22,8 +22,25 @@ class SenfSchema
         self::ensurePivotTable('ceremony_cameraman');
         self::ensurePivotTable('ceremony_photographer');
         self::ensurePivotTable('ceremony_air_cameraman');
+        self::ensureAdminSmsQuotaTable();
 
         $done = true;
+    }
+
+    private static function ensureAdminSmsQuotaTable(): void
+    {
+        if (Schema::hasTable('senf_admin_sms_quotas')) {
+            return;
+        }
+
+        Schema::create('senf_admin_sms_quotas', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('user_id')->unique();
+            $table->unsignedInteger('balance')->default(0);
+            $table->boolean('gifted')->default(false);
+            $table->boolean('low_notified')->default(false);
+            $table->timestamps();
+        });
     }
 
     private static function ensurePlaceTable(string $table): void

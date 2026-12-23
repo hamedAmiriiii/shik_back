@@ -9,6 +9,8 @@ class GatewayPayment extends Model
 {
     public const TYPE_SMS_PACKAGE = 'sms_package';
 
+    public const TYPE_SENF_SMS_PACKAGE = 'senf_sms_package';
+
     public const TYPE_SHOP_PLAN = 'shop_plan';
 
     /** خرید پکیج پنل از لندینگ (پایه / فروش کامل / نسخه ۲۱) */

@@ -205,6 +205,8 @@ require __DIR__.'/billiard.php';
 Route::name('geo.')->prefix('geo')->group(function (){
     Route::get('cities' , [\App\Http\Controllers\CityController::class,'index']);
     Route::get('states' , [\App\Http\Controllers\StateController::class,'index']);
+    Route::get('senf-cities' , [\App\Http\Controllers\CityController::class,'senfIndex']);
+    Route::get('senf-states' , [\App\Http\Controllers\StateController::class,'senfIndex']);
 });
 
 // درخواست اعطای نمایندگی وبینو - بدون نیاز به لاگین
@@ -799,6 +801,9 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
             Route::post('senf-admins', [\App\Http\Controllers\Admin\SenfAdminController::class, 'store']);
             Route::put('senf-admins/{user}', [\App\Http\Controllers\Admin\SenfAdminController::class, 'update']);
             Route::delete('senf-admins/{user}', [\App\Http\Controllers\Admin\SenfAdminController::class, 'destroy']);
+            Route::get('senf-sms', [\App\Http\Controllers\Admin\SenfAdminSmsController::class, 'show']);
+            Route::get('senf-sms-packages', [\App\Http\Controllers\Admin\SenfAdminSmsController::class, 'packages']);
+            Route::post('senf-sms-packages/{smsPackage}/purchase', [\App\Http\Controllers\Admin\SenfAdminSmsController::class, 'purchase']);
         });
 
         Route::get('shops', [\App\Http\Controllers\Admin\ShopSmsQuotaController::class, 'index']);

@@ -142,6 +142,16 @@ class AuthController extends Controller
             ]);
         }
 
+        $photoTypes = array_intersect($types, \App\Support\SenfAkasiAccess::PHOTO_ROLE_IDS);
+        if ($includesSenf && count($photoTypes) > 0) {
+            $cityId = (int) ($fields['city_id'] ?? 0);
+            if ($cityId <= 0 || ! \App\Support\SenfAkasiAccess::cityHasSenfAdmin($cityId)) {
+                return response()->json([
+                    'message' => 'برای این شهر ادمین تعیین نشده است. شهر دیگری را انتخاب کنید.',
+                ], 422);
+            }
+        }
+
         $nationalCode = $fields['national_code']
             ?? $this->makeUniqueSyntheticNationalCode((string) $fields['phone']);
 
@@ -472,6 +482,10 @@ class AuthController extends Controller
 
         $token = $user->createToken('myapptoken')->plainTextToken;
 
+        if ($requestedSenf) {
+            \App\Services\SenfAdminSmsQuotaService::ensureGift($user);
+        }
+
         $user->load(['roles', 'atelier', 'city']);
 
         $shopFields = \App\Services\ShopStaffAccess::sessionFields($user);
@@ -485,6 +499,10 @@ class AuthController extends Controller
         ], $shopFields);
         if ($shopAccess !== null) {
             $payload['shop_access'] = $shopAccess;
+        }
+        if ($requestedSenf) {
+            $payload['sms_quota'] = \App\Services\SenfAdminSmsQuotaService::summary($user);
+            $payload['user']['sms_quota'] = $payload['sms_quota'];
         }
         if ($isAuditor && count($shopFields['auditor_shops'] ?? []) > 1) {
             $payload['requires_shop_selection'] = true;

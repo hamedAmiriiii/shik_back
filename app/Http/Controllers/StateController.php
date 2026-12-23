@@ -19,6 +19,30 @@ class StateController extends Controller
         return response($states);
     }
 
+    public function senfIndex()
+    {
+        $cityIds = \App\Support\SenfAkasiAccess::cityIdsWithSenfAdmin();
+        if ($cityIds === []) {
+            return response([]);
+        }
+
+        $stateKeys = \App\Models\City::query()
+            ->whereIn('id', $cityIds)
+            ->pluck('state_id')
+            ->filter()
+            ->unique()
+            ->values();
+
+        $states = State::query()
+            ->where(function ($q) use ($stateKeys) {
+                $q->whereIn('id', $stateKeys)->orWhereIn('code', $stateKeys);
+            })
+            ->orderBy('name')
+            ->get();
+
+        return response($states);
+    }
+
     /**
      * Show the form for creating a new resource.
      *

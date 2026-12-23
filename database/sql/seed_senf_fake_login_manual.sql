@@ -114,13 +114,13 @@ UPDATE ateliers SET project_type = 'senf' WHERE id IN (@atelier1, @atelier2);
 
 INSERT INTO users (name, last_name, national_code, phone, gender, password, atelier_id, national_cart, birth_certificate, personality_image, tech_certificate, created_at, updated_at)
 VALUES
-  ('مدیر', 'تست', '9001000001', '09001000001', 'مرد', @pass, NULL, '-', '-', NULL, NULL, @now, @now),
-  ('رضا', 'واحدی', '9001000002', '09001000002', 'مرد', @pass, @atelier1, '-', '-', NULL, NULL, @now, @now),
-  ('حسین', 'فیلمی', '9001000003', '09001000003', 'مرد', @pass, @atelier1, '-', '-', NULL, '-', @now, @now),
-  ('مریم', 'عکاسی', '9001000004', '09001000004', 'زن', @pass, @atelier1, '-', '-', NULL, NULL, @now, @now),
-  ('نیما', 'هوایی', '9001000005', '09001000005', 'مرد', @pass, @atelier1, '-', '-', NULL, '-', @now, @now),
-  ('سارا', 'منتظر', '9001000006', '09001000006', 'زن', @pass, @atelier2, '-', '-', NULL, NULL, @now, @now),
-  ('مدیر', 'شهر دو', '9001000007', '09001000007', 'مرد', @pass, NULL, '-', '-', NULL, NULL, @now, @now);
+  ('مدیر', 'تست', '9001000001', '09001000001', 'مرد', @pass, NULL, '-', '-', '-', '-', @now, @now),
+  ('رضا', 'واحدی', '9001000002', '09001000002', 'مرد', @pass, @atelier1, '-', '-', '-', '-', @now, @now),
+  ('حسین', 'فیلمی', '9001000003', '09001000003', 'مرد', @pass, @atelier1, '-', '-', '-', '-', @now, @now),
+  ('مریم', 'عکاسی', '9001000004', '09001000004', 'زن', @pass, @atelier1, '-', '-', '-', '-', @now, @now),
+  ('نیما', 'هوایی', '9001000005', '09001000005', 'مرد', @pass, @atelier1, '-', '-', '-', '-', @now, @now),
+  ('سارا', 'منتظر', '9001000006', '09001000006', 'زن', @pass, @atelier2, '-', '-', '-', '-', @now, @now),
+  ('مدیر', 'شهر دو', '9001000007', '09001000007', 'مرد', @pass, NULL, '-', '-', '-', '-', @now, @now);
 
 UPDATE users SET project_type = 'senf', shop_staff_role = NULL, city_id = @city_id
 WHERE phone IN ('09001000001','09001000002','09001000003','09001000004','09001000005','09001000006');
