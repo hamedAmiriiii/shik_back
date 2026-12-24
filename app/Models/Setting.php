@@ -74,6 +74,7 @@ class Setting extends Model
             \App\Services\PurchaseVatService::SETTING_ENABLED => '0',
             \App\Services\SaleVatService::SETTING_ENABLED => '0',
             \App\Services\SaleVatService::SETTING_RATE => (string) \App\Services\SaleVatService::DEFAULT_RATE,
+            \App\Services\SaleDiscountService::SETTING_KEY => (string) \App\Services\SaleDiscountService::DEFAULT_PERCENT,
             'customer_club_enabled' => \App\Services\ShopFeatureFlags::customerClubDefaultForAtelier($atelierId) ? '1' : '0',
             'smart_customer_club_enabled' => \App\Services\ShopFeatureFlags::customerClubDefaultForAtelier($atelierId) ? '1' : '0',
             'receipt_print_settings' => '',

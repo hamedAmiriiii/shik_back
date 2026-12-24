@@ -91,6 +91,15 @@ class SettingController extends Controller
         if ($key === ReservMenuTheme::THEME_KEY) {
             $value = ReservMenuTheme::normalize((string) $value);
         }
+        if ($key === \App\Services\SaleDiscountService::SETTING_KEY) {
+            $validated = \App\Services\SaleDiscountService::validatedSettingValue($value);
+            if ($validated === null) {
+                return response()->json([
+                    'message' => 'سقف درصد تخفیف باید عددی بین ۰ تا ۱۰۰ باشد.',
+                ], 422);
+            }
+            $value = $validated;
+        }
 
         Setting::set($key, $value);
         
@@ -572,6 +581,15 @@ class SettingController extends Controller
         $value = $this->normalizeSettingValue($request->input('value'));
         if ($request->input('key') === ReservMenuTheme::THEME_KEY) {
             $value = ReservMenuTheme::normalize($value);
+        }
+        if ($request->input('key') === \App\Services\SaleDiscountService::SETTING_KEY) {
+            $validated = \App\Services\SaleDiscountService::validatedSettingValue($value);
+            if ($validated === null) {
+                return response()->json([
+                    'message' => 'سقف درصد تخفیف باید عددی بین ۰ تا ۱۰۰ باشد.',
+                ], 422);
+            }
+            $value = $validated;
         }
 
         Setting::set($request->input('key'), $value);

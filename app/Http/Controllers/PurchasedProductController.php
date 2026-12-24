@@ -478,6 +478,14 @@ class PurchasedProductController extends Controller
         
         // مبلغ کل فاکتور (قبل از تخفیف فاکتور و اعتبار)
         $grossTotal = $originalTotalAmount;
+        $discountLimitError = \App\Services\SaleDiscountService::limitError(
+            (float) $discountAmount,
+            (float) $grossTotal,
+            $purchaseAtelierId !== null ? (int) $purchaseAtelierId : null
+        );
+        if ($discountLimitError) {
+            return response(['message' => $discountLimitError], 422);
+        }
         $amountAfterDiscount = max(0, $grossTotal - $discountAmount);
         $creditUsed = 0;
         $userShiksho = null;
@@ -1469,6 +1477,14 @@ class PurchasedProductController extends Controller
         }
 
         $grossTotal = $originalTotalAmount;
+        $discountLimitError = \App\Services\SaleDiscountService::limitError(
+            (float) $discountAmount,
+            (float) $grossTotal,
+            $purchaseAtelierId !== null ? (int) $purchaseAtelierId : null
+        );
+        if ($discountLimitError) {
+            throw new \RuntimeException($discountLimitError);
+        }
         $amountAfterDiscount = max(0, $grossTotal - $discountAmount);
         $creditUsed = 0;
         $creditShares = [];
