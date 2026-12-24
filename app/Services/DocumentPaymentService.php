@@ -66,6 +66,7 @@ class DocumentPaymentService
         ];
 
         return array_merge([
+            'settle_delta' => 'nullable|boolean',
             'payment_method' => 'nullable|string|max:32',
             'cheque_id' => 'nullable|integer',
             'payments' => 'nullable|array',
@@ -333,6 +334,212 @@ class DocumentPaymentService
             || $request->exists('cheque_amount')
             || $request->exists('credit_amount')
             || $request->filled('payment_method');
+    }
+
+    /**
+     * ویرایش سند: فقط وقتی سهم پرداخت عوض شده ردیف‌ها را از نو بنویس.
+     * ارسال دوبارهٔ همان روش پرداخت، بعد از تغییر مبلغ، نباید کل مانده را نقدِ پرداخت‌شده حساب کند.
+     */
+    public static function requestReplacesSplits($request, Model $model): bool
+    {
+        if (! $request) {
+            return false;
+        }
+        if (
+            $request->exists('payments')
+            || $request->exists('cash_amount')
+            || $request->exists('cheque_amount')
+            || $request->exists('credit_amount')
+        ) {
+            return true;
+        }
+        if (! $request->filled('payment_method')) {
+            return false;
+        }
+
+        $incoming = self::normalizeMethod($request->input('payment_method'));
+        $current = self::normalizeMethod($model->payment_method ?? null);
+
+        return $incoming !== null && $incoming !== $current;
+    }
+
+    public static function requestSettlesPayableDelta($request): bool
+    {
+        return $request && $request->boolean('settle_delta');
+    }
+
+    /**
+     * افزایش مبلغ فاکتور: پرداخت‌های قبلی می‌مانند و فقط مانده با روش اعلام‌شده ثبت می‌شود.
+     *
+     * @param  array<string, mixed>  $fields
+     */
+    public static function appendPayableIncrease(Model $model, array $fields, float $delta, string $userName): void
+    {
+        $delta = round($delta, 2);
+        if ($delta < 0.01) {
+            return;
+        }
+        if (! self::supportsSplits()) {
+            throw new RuntimeException('ثبت پرداخت مانده در این نسخه فعال نیست.');
+        }
+
+        self::ensureLegacySplit($model);
+        $model->unsetRelation('payments');
+        $splits = self::splitsFromFields($fields, $delta, $model);
+        self::assertAccountSplits((int) $model->atelier_id, $splits, $model);
+
+        $sort = (int) $model->payments()->max('sort_order');
+        foreach ($splits as $split) {
+            $sort++;
+            $chequeId = $split['cheque_id'] ?? null;
+            if ($split['method'] === self::METHOD_CHEQUE) {
+                if (! empty($split['cheque_id'])) {
+                    $cheque = self::linkExistingCheque($model, (int) $split['cheque_id'], (float) $split['amount']);
+                    if (! empty($split['cheque']) && is_array($split['cheque'])) {
+                        self::applyIssuedChequeEdits($cheque, $split['cheque']);
+                    }
+                } else {
+                    $chequePayload = $split['cheque'] ?? [];
+                    $chequePayload['due_date'] = self::parseJalaliDate($chequePayload['due_date'] ?? null);
+                    $chequePayload['issue_date'] = self::parseJalaliDate($chequePayload['issue_date'] ?? null);
+                    if (empty($chequePayload['due_date'])) {
+                        throw new RuntimeException('تاریخ سررسید چک الزامی است.');
+                    }
+                    $cheque = self::attachIssuedCheque($model, $chequePayload, $userName, (float) $split['amount']);
+                    if (! empty($split['shop_account_id']) && ! $cheque->shop_account_id) {
+                        $cheque->update(['shop_account_id' => $split['shop_account_id']]);
+                    }
+                }
+                $chequeId = $cheque->id;
+            }
+
+            DocumentPayment::create([
+                'atelier_id' => (int) $model->atelier_id,
+                'invoice_id' => $model instanceof Invoice ? $model->id : null,
+                'expense_id' => $model instanceof Expense ? $model->id : null,
+                'method' => $split['method'],
+                'amount' => $split['amount'],
+                'shop_account_id' => $split['shop_account_id'],
+                'cheque_id' => $chequeId,
+                'settled' => (bool) $split['settled'],
+                'sort_order' => $sort,
+            ]);
+        }
+
+        $model->unsetRelation('payments');
+        self::refreshDocumentSummary($model);
+    }
+
+    /**
+     * کاهش مبلغ فاکتور: اول نسیه اصلاح می‌شود، بعد مبلغ از حساب پرداخت‌شده برمی‌گردد،
+     * و اگر هنوز لازم باشد چک صادرهٔ پاس‌نشده کم می‌شود.
+     */
+    public static function reducePayableToDocumentAmount(Model $model): void
+    {
+        if (! self::supportsSplits() || ! ($model instanceof Invoice || $model instanceof Expense)) {
+            return;
+        }
+
+        self::ensureLegacySplit($model);
+        $model->unsetRelation('payments');
+        $payable = self::documentPayableAmount($model);
+        $sum = round((float) $model->payments()->sum('amount'), 2);
+        $need = round($sum - $payable, 2);
+        if ($need < 0.01) {
+            self::refreshDocumentSummary($model);
+
+            return;
+        }
+
+        $need = self::reducePaymentRows(
+            $model->payments()
+                ->where('method', self::METHOD_CREDIT)
+                ->where('settled', false)
+                ->orderByDesc('sort_order')
+                ->orderByDesc('id')
+                ->get(),
+            $need
+        );
+
+        if ($need > 0.001) {
+            $cashRows = $model->payments()
+                ->where('settled', true)
+                ->whereNotNull('shop_account_id')
+                ->whereIn('method', [self::METHOD_ACCOUNT, self::METHOD_CREDIT])
+                ->orderByDesc('sort_order')
+                ->orderByDesc('id')
+                ->get();
+            $need = self::reducePaymentRows($cashRows, $need);
+        }
+
+        if ($need > 0.001) {
+            $need = self::reducePendingChequeRows($model, $need);
+        }
+
+        if ($need > 0.001) {
+            throw new RuntimeException('کاهش مبلغ از پرداخت‌های قابل اصلاح بیشتر است. چک پاس‌شده یا پیش‌پرداخت را جداگانه اصلاح کنید.');
+        }
+
+        $model->unsetRelation('payments');
+        self::refreshDocumentSummary($model);
+    }
+
+    protected static function reducePendingChequeRows(Model $model, float $need): float
+    {
+        $rows = $model->payments()
+            ->with('cheque')
+            ->where('method', self::METHOD_CHEQUE)
+            ->where('settled', false)
+            ->orderByDesc('sort_order')
+            ->orderByDesc('id')
+            ->get();
+
+        foreach ($rows as $row) {
+            if ($need <= 0.001) {
+                break;
+            }
+            $cheque = $row->cheque;
+            if (! $cheque || $cheque->status !== Cheque::STATUS_PENDING) {
+                continue;
+            }
+            $rowAmount = round((float) $row->amount, 2);
+            if ($rowAmount <= 0.001) {
+                continue;
+            }
+            if ($rowAmount - $need <= 0.001) {
+                $need = round($need - $rowAmount, 2);
+                $cheque->update([
+                    'status' => Cheque::STATUS_CANCELLED,
+                    'invoice_id' => $model instanceof Invoice ? null : $cheque->invoice_id,
+                    'expense_id' => $model instanceof Expense ? null : $cheque->expense_id,
+                ]);
+                $row->delete();
+            } else {
+                $next = round($rowAmount - $need, 2);
+                $row->update(['amount' => $next]);
+                $cheque->update(['amount' => $next]);
+                $need = 0;
+            }
+        }
+
+        return round(max(0, $need), 2);
+    }
+
+    public static function syncSettledAccount(Model $model, $accountId): void
+    {
+        $accountId = (int) $accountId;
+        if ($accountId <= 0 || ! self::supportsSplits() || ! $model->payments()->exists()) {
+            return;
+        }
+
+        $model->payments()
+            ->where('method', self::METHOD_ACCOUNT)
+            ->where('settled', true)
+            ->update(['shop_account_id' => $accountId]);
+
+        if (Schema::hasColumn($model->getTable(), 'shop_account_id')) {
+            $model->update(['shop_account_id' => $accountId]);
+        }
     }
 
     /**
@@ -783,11 +990,62 @@ class DocumentPaymentService
             return;
         }
         $summary = self::summaryFromSplits($splits);
+        $payable = self::documentPayableAmount($model);
+        $splitSum = 0.0;
+        $settledSum = 0.0;
+        $unsettled = 0.0;
+        foreach ($splits as $split) {
+            $splitSum += (float) $split['amount'];
+            if (empty($split['settled'])) {
+                $unsettled += (float) $split['amount'];
+            } else {
+                $settledSum += (float) $split['amount'];
+            }
+        }
+        $splitSum = round($splitSum, 2);
+        $settledSum = round($settledSum, 2);
+        $unsettled = round($unsettled, 2);
+        $gap = round($payable - $splitSum, 2);
+        if ($gap > 0.01) {
+            $unsettled = round($unsettled + $gap, 2);
+        }
+
+        if ($unsettled <= 0.001 && $gap >= -0.01) {
+            $summary['payment_status'] = self::STATUS_PAID;
+            $summary['paid_at'] = $model->paid_at ?: now();
+        } elseif ($settledSum <= 0.001) {
+            $summary['payment_status'] = self::STATUS_UNPAID;
+            $summary['paid_at'] = null;
+        } else {
+            $summary['payment_status'] = self::STATUS_PARTIAL;
+            $summary['paid_at'] = null;
+        }
+
         $firstCheque = $model->payments()->whereNotNull('cheque_id')->orderBy('sort_order')->value('cheque_id');
         if (Schema::hasColumn($model->getTable(), 'cheque_id')) {
             $summary['cheque_id'] = $firstCheque;
         }
         $model->update($summary);
+    }
+
+    public static function assertSplitsMatchDocument(Model $model): void
+    {
+        if (! self::supportsSplits() || ! ($model instanceof Invoice || $model instanceof Expense)) {
+            return;
+        }
+        if (! $model->payments()->exists()) {
+            return;
+        }
+
+        $payable = self::documentPayableAmount($model);
+        $sum = round((float) $model->payments()->sum('amount'), 2);
+        if (abs($payable - $sum) > 0.01) {
+            throw new RuntimeException(
+                'جمع پرداخت‌ها ('.number_format($sum).') با مبلغ قابل پرداخت سند ('.number_format($payable).') یکی نیست.'
+            );
+        }
+
+        self::refreshDocumentSummary($model);
     }
 
     public static function settledAmountOnAccount(Model $model, int $accountId): float
@@ -828,7 +1086,7 @@ class DocumentPaymentService
      * اختلاف را روی نسیهٔ باز می‌گذارد تا مانده نسیه با مبلغ فاکتور یکی شود.
      * حسابداری از قبل gap را به AP می‌زد؛ این متد ردیف document_payments را هم‌تراز می‌کند.
      */
-    public static function alignSplitsToDocumentAmount(Model $model): void
+    public static function alignSplitsToDocumentAmount(Model $model, bool $strict = false): void
     {
         if (! self::supportsSplits() || ! ($model instanceof Invoice || $model instanceof Expense)) {
             return;
@@ -844,6 +1102,8 @@ class DocumentPaymentService
         $sum = round((float) $model->payments()->sum('amount'), 2);
         $delta = round($amount - $sum, 2);
         if (abs($delta) < 0.01) {
+            self::refreshDocumentSummary($model);
+
             return;
         }
 
@@ -880,20 +1140,36 @@ class DocumentPaymentService
                     ->get(),
                 $need
             );
-            if ($need > 0.001) {
-                $need = self::reducePaymentRows(
-                    $model->payments()
-                        ->where('method', '!=', self::METHOD_ADVANCE)
-                        ->orderByDesc('sort_order')
-                        ->orderByDesc('id')
-                        ->get(),
-                    $need
-                );
+            if ($need > 0.001 && $strict) {
+                throw new RuntimeException('مبلغ سند از پرداخت ثبت‌شده کمتر شد؛ سهم نقد یا چک را دوباره مشخص کنید.');
             }
         }
 
         $model->unsetRelation('payments');
         self::refreshDocumentSummary($model);
+    }
+
+    public static function repairUncoveredInvoiceSplits(int $atelierId): void
+    {
+        if ($atelierId <= 0 || ! self::supportsSplits()) {
+            return;
+        }
+
+        Invoice::query()
+            ->where('atelier_id', $atelierId)
+            ->whereHas('payments')
+            ->orderBy('id')
+            ->chunkById(100, function ($invoices) {
+                foreach ($invoices as $invoice) {
+                    $invoice->load('payments');
+                    $payable = PurchaseVatService::payableAmount($invoice);
+                    $sum = round((float) $invoice->payments->sum('amount'), 2);
+                    if (abs($payable - $sum) < 0.01) {
+                        continue;
+                    }
+                    self::alignSplitsToDocumentAmount($invoice, false);
+                }
+            });
     }
 
     /**
@@ -1535,6 +1811,102 @@ class DocumentPaymentService
         }
 
         return round($creditOpen + $legacyOpen, 2);
+    }
+
+    /**
+     * پوشش فاکتورهای تاریخ‌دار همین بازه: تخفیف، مالیات، قابل پرداخت، چک باز، نسیه، و مبلغ بدون ردیف پرداخت.
+     *
+     * @return array{
+     *   invoice_vat: float,
+     *   invoice_discount: float,
+     *   invoice_payable: float,
+     *   invoice_settled: float,
+     *   invoice_pending_cheque: float,
+     *   invoice_open_credit: float,
+     *   invoice_uncovered: float,
+     *   invoice_overpaid: float
+     * }
+     */
+    public static function invoiceCoverageInRange(int $atelierId, string $from, string $to): array
+    {
+        $empty = [
+            'invoice_vat' => 0.0,
+            'invoice_discount' => 0.0,
+            'invoice_payable' => 0.0,
+            'invoice_settled' => 0.0,
+            'invoice_pending_cheque' => 0.0,
+            'invoice_open_credit' => 0.0,
+            'invoice_uncovered' => 0.0,
+            'invoice_overpaid' => 0.0,
+        ];
+
+        $query = Invoice::query()
+            ->where('atelier_id', $atelierId)
+            ->whereDate('date', '>=', $from)
+            ->whereDate('date', '<=', $to);
+        if (self::supportsSplits()) {
+            $query->with(['payments.cheque']);
+        }
+
+        $totals = $empty;
+        $hasDiscount = Schema::hasColumn('invoices', 'discount_amount');
+        $hasStatus = Schema::hasColumn('invoices', 'payment_status');
+
+        foreach ($query->get() as $invoice) {
+            $payable = PurchaseVatService::payableAmount($invoice);
+            $totals['invoice_vat'] += PurchaseVatService::vatAmount($invoice);
+            $totals['invoice_discount'] += $hasDiscount ? (float) ($invoice->discount_amount ?? 0) : 0.0;
+            $totals['invoice_payable'] += $payable;
+
+            $payments = self::supportsSplits() ? $invoice->payments : collect();
+            if ($payments->isEmpty()) {
+                $status = $hasStatus ? (string) ($invoice->payment_status ?? self::STATUS_PAID) : self::STATUS_PAID;
+                if ($status === self::STATUS_UNPAID || $status === self::STATUS_PARTIAL) {
+                    $totals['invoice_open_credit'] += $payable;
+                } else {
+                    $totals['invoice_settled'] += $payable;
+                }
+                continue;
+            }
+
+            $splitSum = 0.0;
+            foreach ($payments as $row) {
+                $amount = round((float) $row->amount, 2);
+                $splitSum += $amount;
+                $chequeStatus = $row->cheque->status ?? null;
+                if ($row->method === self::METHOD_CHEQUE) {
+                    $cleared = in_array($chequeStatus, [Cheque::STATUS_CLEARED, Cheque::STATUS_TRANSFERRED], true);
+                    if ($cleared || $row->settled) {
+                        $totals['invoice_settled'] += $amount;
+                    } else {
+                        $totals['invoice_pending_cheque'] += $amount;
+                    }
+                    continue;
+                }
+                if ($row->method === self::METHOD_CREDIT && ! $row->settled) {
+                    $totals['invoice_open_credit'] += $amount;
+                    continue;
+                }
+                if ($row->settled) {
+                    $totals['invoice_settled'] += $amount;
+                    continue;
+                }
+                $totals['invoice_open_credit'] += $amount;
+            }
+
+            $gap = round($payable - $splitSum, 2);
+            if ($gap > 0.01) {
+                $totals['invoice_uncovered'] += $gap;
+            } elseif ($gap < -0.01) {
+                $totals['invoice_overpaid'] += -$gap;
+            }
+        }
+
+        foreach ($totals as $key => $value) {
+            $totals[$key] = round((float) $value, 2);
+        }
+
+        return $totals;
     }
 
     public static function parseJalaliDate($parts): ?string

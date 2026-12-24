@@ -31,6 +31,7 @@ class FinancialReportController extends Controller
         try {
             $atelierId = $this->shopAtelierIdOrAbort($request);
             CustomerCreditExpenseService::alignLoyaltyExpenses($atelierId);
+            DocumentPaymentService::repairUncoveredInvoiceSplits((int) $atelierId);
 
             // دریافت محدوده تاریخ (اختیاری)
             $startDate = $request->input('start_date'); // فرمت: YYYY-MM-DD (شمسی)
@@ -159,6 +160,14 @@ class FinancialReportController extends Controller
             'credit_used_total' => 0,
             'invoice_cash_out' => 0,
             'invoice_unpaid' => 0,
+            'invoice_vat' => 0,
+            'invoice_discount' => 0,
+            'invoice_payable' => 0,
+            'invoice_settled' => 0,
+            'invoice_pending_cheque' => 0,
+            'invoice_open_credit' => 0,
+            'invoice_uncovered' => 0,
+            'invoice_overpaid' => 0,
             'expense_cash_out' => 0,
         ];
 
@@ -197,8 +206,29 @@ class FinancialReportController extends Controller
             $totals['uncollected_debts'] += $monthData['uncollected_debts'];
             $totals['invoice_cash_out'] += $monthData['invoice_cash_out'];
             $totals['invoice_unpaid'] += $monthData['invoice_unpaid'];
+            $totals['invoice_vat'] += $monthData['invoice_vat'];
+            $totals['invoice_discount'] += $monthData['invoice_discount'];
+            $totals['invoice_payable'] += $monthData['invoice_payable'];
+            $totals['invoice_settled'] += $monthData['invoice_settled'];
+            $totals['invoice_pending_cheque'] += $monthData['invoice_pending_cheque'];
+            $totals['invoice_open_credit'] += $monthData['invoice_open_credit'];
+            $totals['invoice_uncovered'] += $monthData['invoice_uncovered'];
+            $totals['invoice_overpaid'] += $monthData['invoice_overpaid'];
             $totals['expense_cash_out'] += $monthData['expense_cash_out'];
         }
+
+            foreach ([
+                'invoice_vat',
+                'invoice_discount',
+                'invoice_payable',
+                'invoice_settled',
+                'invoice_pending_cheque',
+                'invoice_open_credit',
+                'invoice_uncovered',
+                'invoice_overpaid',
+            ] as $coverageKey) {
+                $totals[$coverageKey] = round((float) $totals[$coverageKey], 2);
+            }
 
             $totals['reconstructed_account_balance'] = round((float) $totals['total_account_balance'], 2);
             $totals['total_account_balance'] = ShopAccountBalanceService::listedShopCashTotal($atelierId);
@@ -420,6 +450,7 @@ class FinancialReportController extends Controller
         // بدهی واقعی باز (نسیه unsettled) — نه «جمع فاکتور − فقط نقد مغازه»
         // (تبدیل فاکتور→سرمایه و تسویهٔ غیرنقد در فرمول قبلی ماندهٔ جعلی می‌ساخت)
         $invoiceUnpaid = DocumentPaymentService::openInvoiceCreditInRange($atelierId, $from, $to);
+        $invoiceCoverage = DocumentPaymentService::invoiceCoverageInRange($atelierId, $from, $to);
         $uncollectedDebts = (float) ($metrics['uncollected_period_debts'] ?? $metrics['uncollected_debts'] ?? 0);
         $uncollectedInstallments = (float) ($metrics['uncollected_installments'] ?? 0);
 
@@ -442,6 +473,14 @@ class FinancialReportController extends Controller
             'total_invoices' => round($totalInvoices, 2),
             'invoice_cash_out' => round($invoiceCashOut, 2),
             'invoice_unpaid' => $invoiceUnpaid,
+            'invoice_vat' => $invoiceCoverage['invoice_vat'],
+            'invoice_discount' => $invoiceCoverage['invoice_discount'],
+            'invoice_payable' => $invoiceCoverage['invoice_payable'],
+            'invoice_settled' => $invoiceCoverage['invoice_settled'],
+            'invoice_pending_cheque' => $invoiceCoverage['invoice_pending_cheque'],
+            'invoice_open_credit' => $invoiceCoverage['invoice_open_credit'],
+            'invoice_uncovered' => $invoiceCoverage['invoice_uncovered'],
+            'invoice_overpaid' => $invoiceCoverage['invoice_overpaid'],
             'expense_cash_out' => round($expenseCashOut, 2),
             'total_manual_purchases' => round($manualPurchases, 2),
             'total_manual_sales' => round($manualSales, 2),

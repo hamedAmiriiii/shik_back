@@ -29,6 +29,7 @@ class InvoiceController extends Controller
     public function index(Request $request)
     {
         $atelierId = $this->shopAtelierIdOrAbort($request);
+        DocumentPaymentService::repairUncoveredInvoiceSplits((int) $atelierId);
 
         $query = Invoice::query()
             ->where(function ($q) use ($atelierId) {
@@ -467,27 +468,29 @@ class InvoiceController extends Controller
                 $newPayable = round($newPayable - (float) ($invoice->discount_amount ?? 0), 2);
             }
             $oldPayable = PurchaseVatService::payableAmount($invoice);
-            $paymentsSent = DocumentPaymentService::requestHasPaymentSplits($request);
-            if (
-                abs($newPayable - $oldPayable) > 0.01
-                && ($invoice->payment_method === DocumentPaymentService::METHOD_MIXED)
-                && ! $paymentsSent
-            ) {
-                throw new RuntimeException('مبلغ فاکتور عوض شد؛ سهم نقد، چک و نسیه را دوباره ارسال کنید.');
-            }
-            if ($paymentsSent) {
+            $payableDelta = round($newPayable - $oldPayable, 2);
+            $paymentsReplaced = DocumentPaymentService::requestReplacesSplits($request, $invoice);
+            if ($payableDelta > 0.01) {
+                if (! DocumentPaymentService::requestSettlesPayableDelta($request)) {
+                    throw new RuntimeException('مبلغ فاکتور زیاد شد؛ مانده را مشخص کنید که نقد، چک یا نسیه است.');
+                }
+                $splits = DocumentPaymentService::splitsFromFields($fields, $payableDelta, $invoice);
+                DocumentPaymentService::assertAccountSplits((int) $invoice->atelier_id, $splits, $invoice);
+            } elseif ($payableDelta < -0.01) {
+                // کاهش مبلغ بعد از ذخیره، اول از نسیه و بعد از حساب پرداخت‌شده اصلاح می‌شود.
+            } elseif ($paymentsReplaced) {
                 $splits = DocumentPaymentService::splitsFromFields($fields, $newPayable, $invoice);
                 DocumentPaymentService::assertAccountSplits((int) $invoice->atelier_id, $splits, $invoice);
             } else {
                 $accountId = $fields['shop_account_id'] ?? $invoice->shop_account_id;
-                if ($accountId && DocumentPaymentService::settledAmountOnAccount($invoice, (int) $accountId) > 0) {
-                    $debit = ($invoice->payment_method === DocumentPaymentService::METHOD_MIXED)
-                        ? DocumentPaymentService::settledAmountOnAccount($invoice, (int) $accountId)
-                        : $newPayable;
+                $settled = $accountId
+                    ? DocumentPaymentService::settledAmountOnAccount($invoice, (int) $invoice->shop_account_id)
+                    : 0.0;
+                if ($accountId && $settled > 0) {
                     DocumentPaymentService::assertCanDebit(
                         (int) $invoice->atelier_id,
                         (int) $accountId,
-                        $debit,
+                        $settled,
                         $invoice
                     );
                 }
@@ -498,10 +501,16 @@ class InvoiceController extends Controller
 
         try {
             DB::transaction(function () use ($invoice, $fields, $itemRows, $itemsSent, $request) {
-                $paymentSource = DocumentPaymentService::requestHasPaymentSplits($request) ? $fields : null;
+                $oldPayable = PurchaseVatService::payableAmount($invoice);
+                $settleDelta = DocumentPaymentService::requestSettlesPayableDelta($request);
+                $paymentsReplaced = ! $settleDelta && DocumentPaymentService::requestReplacesSplits($request, $invoice);
+                $paymentSource = ($paymentsReplaced || $settleDelta) ? $fields : null;
+                $nextAccountId = $fields['shop_account_id'] ?? null;
+                $previousAccountId = $invoice->shop_account_id;
+                DocumentPaymentService::ensureLegacySplit($invoice);
                 DocumentPaymentService::unsetPaymentRequestFields($fields);
-                unset($fields['image'], $fields['image_base64'], $fields['remove_image']);
-                if ($paymentSource) {
+                unset($fields['image'], $fields['image_base64'], $fields['remove_image'], $fields['settle_delta']);
+                if ($paymentsReplaced) {
                     AccountingDocumentPoster::reverseInvoice($invoice);
                 }
                 $invoice->update($fields);
@@ -515,12 +524,30 @@ class InvoiceController extends Controller
                 } elseif ($request->boolean('sync_consumables') || $request->boolean('sync_raw_materials') || $request->boolean('sync_products')) {
                     throw new RuntimeException('برای ثبت موجودی باید اقلام فاکتور ارسال شود.');
                 }
-                if ($paymentSource) {
-                    DocumentPaymentService::replaceSplits($invoice->fresh(), $paymentSource, (string) $invoice->user_name);
+                $freshInvoice = $invoice->fresh(['payments']);
+                $newPayable = PurchaseVatService::payableAmount($freshInvoice);
+                $payableDelta = round($newPayable - $oldPayable, 2);
+                if ($payableDelta > 0.01) {
+                    if (! $paymentSource) {
+                        throw new RuntimeException('مبلغ فاکتور زیاد شد؛ مانده را مشخص کنید که نقد، چک یا نسیه است.');
+                    }
+                    DocumentPaymentService::appendPayableIncrease(
+                        $freshInvoice,
+                        $paymentSource,
+                        $payableDelta,
+                        (string) $invoice->user_name
+                    );
+                } elseif ($payableDelta < -0.01) {
+                    DocumentPaymentService::reducePayableToDocumentAmount($freshInvoice);
+                } elseif ($paymentSource) {
+                    DocumentPaymentService::replaceSplits($freshInvoice, $paymentSource, (string) $invoice->user_name);
                 } else {
-                    // مبلغ عوض شده ولی پرداخت‌ها دوباره ارسال نشده → اختلاف را به نسیهٔ باز بده
-                    DocumentPaymentService::alignSplitsToDocumentAmount($invoice->fresh(['payments']));
+                    if ($nextAccountId && (int) $nextAccountId !== (int) $previousAccountId) {
+                        DocumentPaymentService::syncSettledAccount($freshInvoice, $nextAccountId);
+                    }
+                    DocumentPaymentService::alignSplitsToDocumentAmount($invoice->fresh(['payments']), true);
                 }
+                DocumentPaymentService::assertSplitsMatchDocument($invoice->fresh(['payments']));
                 if ($request->boolean('remove_image') && ! $this->requestHasImage($request)) {
                     $this->deleteInvoiceImage($invoice);
                     $invoice->update(['image_path' => null]);
@@ -833,6 +860,7 @@ class InvoiceController extends Controller
             'credit_amount',
             'beneficiary_id',
             'user_shiksho_id',
+            'settle_delta',
         ]);
 
         $items = $request->input('items');

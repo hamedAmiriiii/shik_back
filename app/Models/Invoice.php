@@ -186,6 +186,7 @@ class Invoice extends Model
             $this->update(['amount' => $sum]);
             \App\Services\PurchaseVatService::refreshForBaseChange($this->fresh());
         }
+        \App\Services\DocumentPaymentService::alignSplitsToDocumentAmount($this->fresh(['payments']), true);
     }
 
     public function getPayableAmountAttribute(): float

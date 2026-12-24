@@ -55,6 +55,8 @@ class AccountingDocumentPoster
     public static function syncExpense(Expense $expense, ?string $payrollType = null): ?AccountingVoucher
     {
         $expense->loadMissing(['payments']);
+        DocumentPaymentService::alignSplitsToDocumentAmount($expense);
+        $expense->loadMissing(['payments']);
 
         $main = self::syncDocument(
             (int) $expense->atelier_id,

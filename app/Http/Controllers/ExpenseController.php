@@ -357,27 +357,28 @@ class ExpenseController extends Controller
             $fields['vat_amount'] = $vatNorm['vat_amount'];
             $newPayable = round($newAmount + (float) $vatNorm['vat_amount'], 2);
             $oldPayable = PurchaseVatService::payableAmount($expense);
-            $paymentsSent = DocumentPaymentService::requestHasPaymentSplits($request);
+            $paymentsReplaced = DocumentPaymentService::requestReplacesSplits($request, $expense);
             if (
                 abs($newPayable - $oldPayable) > 0.01
                 && ($expense->payment_method === DocumentPaymentService::METHOD_MIXED)
-                && ! $paymentsSent
+                && ! $paymentsReplaced
+                && ! DocumentPaymentService::requestHasPaymentSplits($request)
             ) {
                 throw new RuntimeException('مبلغ هزینه عوض شد؛ سهم نقد، چک و نسیه را دوباره ارسال کنید.');
             }
-            if ($paymentsSent) {
+            if ($paymentsReplaced) {
                 $splits = DocumentPaymentService::splitsFromFields($fields, $newPayable, $expense);
                 DocumentPaymentService::assertAccountSplits((int) $expense->atelier_id, $splits, $expense);
             } else {
                 $accountId = $fields['shop_account_id'] ?? $expense->shop_account_id;
-                if ($accountId && DocumentPaymentService::settledAmountOnAccount($expense, (int) $accountId) > 0) {
-                    $debit = ($expense->payment_method === DocumentPaymentService::METHOD_MIXED)
-                        ? DocumentPaymentService::settledAmountOnAccount($expense, (int) $accountId)
-                        : $newPayable;
+                $settled = $accountId
+                    ? DocumentPaymentService::settledAmountOnAccount($expense, (int) $expense->shop_account_id)
+                    : 0.0;
+                if ($accountId && $settled > 0) {
                     DocumentPaymentService::assertCanDebit(
                         (int) $expense->atelier_id,
                         (int) $accountId,
-                        $debit,
+                        $settled,
                         $expense
                     );
                 }
@@ -388,7 +389,10 @@ class ExpenseController extends Controller
 
         try {
             DB::transaction(function () use ($expense, $fields, $request) {
-                $paymentSource = DocumentPaymentService::requestHasPaymentSplits($request) ? $fields : null;
+                $paymentsReplaced = DocumentPaymentService::requestReplacesSplits($request, $expense);
+                $paymentSource = $paymentsReplaced ? $fields : null;
+                $nextAccountId = $fields['shop_account_id'] ?? null;
+                $previousAccountId = $expense->shop_account_id;
                 DocumentPaymentService::unsetPaymentRequestFields($fields);
                 if ($paymentSource) {
                     AccountingDocumentPoster::reverseExpense($expense);
@@ -396,7 +400,13 @@ class ExpenseController extends Controller
                 $expense->update($fields);
                 if ($paymentSource) {
                     DocumentPaymentService::replaceSplits($expense->fresh(), $paymentSource, (string) $expense->user_name);
+                } else {
+                    if ($nextAccountId && (int) $nextAccountId !== (int) $previousAccountId) {
+                        DocumentPaymentService::syncSettledAccount($expense->fresh(['payments']), $nextAccountId);
+                    }
+                    DocumentPaymentService::alignSplitsToDocumentAmount($expense->fresh(['payments']), true);
                 }
+                DocumentPaymentService::assertSplitsMatchDocument($expense->fresh(['payments']));
                 AccountingDocumentPoster::syncExpense($expense->fresh(['payments']));
             });
         } catch (RuntimeException $e) {
