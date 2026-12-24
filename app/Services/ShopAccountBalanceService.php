@@ -15,6 +15,7 @@ use App\Models\PurchaseItemReturn;
 use App\Models\ShopAccount;
 use App\Models\ShopAccountBalanceAdjustment;
 use App\Models\ShopAccountTransfer;
+use App\Models\ShopPartnerCapitalMovement;
 use App\Models\ShopPartnerSettlement;
 use App\Services\ChartOfAccountsSeeder;
 use App\Services\DocumentPaymentService;
@@ -25,7 +26,7 @@ use Illuminate\Support\Facades\Schema;
  * موجودی حساب‌های فروشگاه و تنخواه.
  *
  * حساب فروشگاه: واریزهای تطبیق روزانه − شارژ تنخواه − هزینه/فاکتور پرداخت‌شده از آن
- *               − برگشت فروش از حساب − تقسیم سود شرکا + اصلاح مانده واقعی
+ *               − برگشت فروش از حساب − تقسیم سود شرکا ± گردش سرمایه شرکا + اصلاح مانده واقعی
  * وصول نسیه معمولاً اول صندوق/کارتخوان است و با تطبیق واریز می‌شود.
  * وصول چک دریافتی اگر مقصد بانک/تنخواه باشد مستقیم همان حساب را شارژ می‌کند.
  * تنخواه: شارژ دریافتی − هزینه/فاکتور پرداخت‌شده از آن − برگشت/برداشت‌های مشابه + اصلاح مانده
@@ -59,6 +60,7 @@ class ShopAccountBalanceService
                 'debt_collections' => 0.0,
                 'sale_return_refunds' => 0.0,
                 'partner_settlements' => 0.0,
+                'partner_capital' => 0.0,
                 'adjustments' => 0.0,
                 'balance' => 0.0,
             ];
@@ -131,6 +133,12 @@ class ShopAccountBalanceService
             }
         }
 
+        foreach (self::partnerCapitalTotals($atelierId, $accountIds) as $id => $total) {
+            if (isset($result[$id])) {
+                $result[$id]['partner_capital'] = $total;
+            }
+        }
+
         foreach (self::adjustmentTotals($atelierId, $accountIds) as $id => $total) {
             if (isset($result[$id])) {
                 $result[$id]['adjustments'] = $total;
@@ -142,9 +150,11 @@ class ShopAccountBalanceService
             $debtCollections = (float) ($row['debt_collections'] ?? 0);
             $saleReturns = (float) ($row['sale_return_refunds'] ?? 0);
             $partnerSettlements = (float) ($row['partner_settlements'] ?? 0);
+            $partnerCapital = (float) ($row['partner_capital'] ?? 0);
             $adjustments = (float) ($row['adjustments'] ?? 0);
             $result[$id]['balance'] = round(
                 $row['deposits'] + $row['transfers_in'] + $row['manual_sales'] + $chequeClears + $debtCollections + $adjustments
+                    + $partnerCapital
                     - $row['transfers_out'] - $row['expenses'] - $row['invoices'] - $row['manual_purchases']
                     - $saleReturns - $partnerSettlements,
                 2
@@ -520,6 +530,34 @@ class ShopAccountBalanceService
             ->pluck('total', 'shop_account_id')
             ->mapWithKeys(fn ($v, $k) => [(int) $k => (float) $v])
             ->all();
+    }
+
+    /**
+     * ورود پول افزایش سرمایه منهای برداشت کاهش سرمایه.
+     *
+     * @param  array<int>  $accountIds
+     * @return array<int, float>
+     */
+    protected static function partnerCapitalTotals(int $atelierId, array $accountIds): array
+    {
+        if (! ShopPartnerCapitalMovement::tableReady()) {
+            return [];
+        }
+
+        $rows = ShopPartnerCapitalMovement::query()
+            ->where('atelier_id', $atelierId)
+            ->whereIn('shop_account_id', $accountIds)
+            ->get(['shop_account_id', 'direction', 'amount']);
+
+        $totals = [];
+        foreach ($rows as $row) {
+            $id = (int) $row->shop_account_id;
+            $amount = (float) $row->amount;
+            $signed = $row->direction === ShopPartnerCapitalMovement::DIRECTION_IN ? $amount : -$amount;
+            $totals[$id] = round(($totals[$id] ?? 0) + $signed, 2);
+        }
+
+        return $totals;
     }
 
     /**

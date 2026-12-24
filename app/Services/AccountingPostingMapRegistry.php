@@ -102,6 +102,7 @@ class AccountingPostingMapRegistry
             self::row('opening.equity', 'misc', 'متفرقه و سرمایه', 'افتتاحیه (سرمایه)', $c::CODE_EQUITY, ''),
             self::row('balance_adjust.equity', 'misc', 'متفرقه و سرمایه', 'تعدیل موجودی حساب (سرمایه)', $c::CODE_EQUITY, ''),
             self::row('partner_settlement.equity', 'misc', 'متفرقه و سرمایه', 'تسویه شریک (سرمایه)', $c::CODE_EQUITY, ''),
+            self::row('partner_capital.equity', 'misc', 'متفرقه و سرمایه', 'ورود یا خروج سرمایه شریک', $c::CODE_EQUITY, 'افزایش یا کاهش سرمایه شرکا به‌صورت پول'),
             self::row('year_close.retained', 'misc', 'متفرقه و سرمایه', 'سود انباشته بستن سال', $c::CODE_RETAINED, ''),
         ];
     }

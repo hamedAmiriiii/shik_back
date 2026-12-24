@@ -15,6 +15,7 @@ use App\Models\PurchaseItemReturn;
 use App\Models\ShopAccount;
 use App\Models\ShopAccountBalanceAdjustment;
 use App\Models\ShopAccountTransfer;
+use App\Models\ShopPartnerCapitalMovement;
 use App\Models\ShopPartnerSettlement;
 use App\Tools\JalaliTools;
 use Carbon\Carbon;
@@ -49,6 +50,7 @@ class ShopAccountTransactionService
         self::appendDebtCollections($events, $atelierId, $accountId);
         self::appendSaleReturnRefunds($events, $atelierId, $accountId);
         self::appendPartnerSettlements($events, $atelierId, $accountId);
+        self::appendPartnerCapital($events, $atelierId, $accountId);
         self::appendAdjustments($events, $atelierId, $accountId);
 
         usort($events, function (array $a, array $b) {
@@ -572,6 +574,43 @@ class ShopAccountTransactionService
                 'برداشت تقسیم سود',
                 null,
                 optional($row->created_at)?->timezone('Asia/Tehran'),
+                '/admin/partners'
+            );
+        }
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $events
+     */
+    protected static function appendPartnerCapital(array &$events, int $atelierId, int $accountId): void
+    {
+        if (! ShopPartnerCapitalMovement::tableReady()) {
+            return;
+        }
+
+        $rows = ShopPartnerCapitalMovement::query()
+            ->where('atelier_id', $atelierId)
+            ->where('shop_account_id', $accountId)
+            ->orderByDesc('id')
+            ->limit(200)
+            ->get();
+
+        foreach ($rows as $row) {
+            $amount = round((float) ($row->amount ?? 0), 2);
+            if ($amount < 0.01) {
+                continue;
+            }
+            $incoming = $row->direction === ShopPartnerCapitalMovement::DIRECTION_IN;
+            $partnerName = trim((string) $row->partner_name) ?: 'شریک';
+            $events[] = self::event(
+                'partner-capital:'.$row->id,
+                'partner_capital',
+                $incoming ? 'افزایش سرمایه شریک' : 'کاهش سرمایه شریک',
+                $incoming ? 'in' : 'out',
+                $amount,
+                ($incoming ? 'ورود پول سرمایه ' : 'برداشت سرمایه ').$partnerName,
+                $row->notes,
+                optional($row->created_at)?->timezone('Asia/Tehran') ?: self::toTehranEndOfDay($row->occurred_on),
                 '/admin/partners'
             );
         }

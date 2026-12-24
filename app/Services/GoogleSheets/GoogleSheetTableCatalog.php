@@ -85,6 +85,7 @@ class GoogleSheetTableCatalog
             'shop_partners' => 'شرکا',
             'shop_partner_settlements' => 'تسویه با شرکا',
             'shop_partner_settlement_lines' => 'ردیف‌های تسویه شرکا',
+            'shop_partner_capital_movements' => 'گردش سرمایه شرکا',
         ],
         'پرسنل' => [
             'shop_employees' => 'کارمندان',

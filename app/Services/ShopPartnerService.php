@@ -61,6 +61,10 @@ class ShopPartnerService
             'name' => (string) $partner->name,
             'phone' => $partner->phone,
             'capital_amount' => round($capital, 2),
+            'posted_capital_amount' => ShopPartnerCapitalService::netPostedCapital(
+                (int) $partner->atelier_id,
+                (int) $partner->id
+            ),
             'share_percent' => $percent,
             'is_active' => (bool) $partner->is_active,
             'notes' => $partner->notes,

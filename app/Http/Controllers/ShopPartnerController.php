@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\ShopPartner;
 use App\Models\ShopPartnerActivityLog;
+use App\Models\ShopPartnerCapitalMovement;
 use App\Models\ShopPartnerSettlement;
 use App\Services\AccountingPartnerSettlementPoster;
+use App\Services\ShopPartnerCapitalService;
 use App\Services\ShopPartnerService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -48,41 +50,77 @@ class ShopPartnerController extends Controller
             'capital_amount' => 'required|numeric|min:0',
             'is_active' => 'nullable|boolean',
             'notes' => 'nullable|string|max:2000',
+            'record_cash' => 'nullable|boolean',
+            'shop_account_id' => 'nullable|integer|exists:shop_accounts,id',
         ]);
 
-        $partner = ShopPartner::create([
-            'atelier_id' => $atelierId,
-            'name' => trim($fields['name']),
-            'phone' => $fields['phone'] ?? null,
-            'capital_amount' => round((float) $fields['capital_amount'], 2),
-            'is_active' => array_key_exists('is_active', $fields) ? (bool) $fields['is_active'] : true,
-            'notes' => $fields['notes'] ?? null,
-        ]);
-
-        $serialized = ShopPartnerService::serializePartner($partner);
-        $shares = ShopPartnerService::shareSnapshot($atelierId);
+        $capital = round((float) $fields['capital_amount'], 2);
+        $recordCash = $this->wantsCapitalCash($request, $capital >= 0.01);
         $actor = $this->settlementActor($request);
-        ShopPartnerActivityLog::record([
-            'atelier_id' => $atelierId,
-            'action' => ShopPartnerActivityLog::ACTION_PARTNER_CREATE,
-            'user_id' => $actor['user_id'],
-            'user_name' => $actor['user_name'],
-            'partner_id' => (int) $partner->id,
-            'message' => sprintf(
-                'ثبت شریک «%s» با سرمایه %s تومان (سهم %s٪)',
-                $serialized['name'],
-                number_format((float) $serialized['capital_amount'], 0),
-                rtrim(rtrim(number_format((float) $serialized['share_percent'], 4, '.', ''), '0'), '.')
-            ),
-            'payload' => [
-                'partner' => $serialized,
-                'shares_after' => $shares,
-            ],
-        ]);
+
+        try {
+            $partner = DB::transaction(function () use ($atelierId, $fields, $capital, $recordCash, $actor) {
+                $partner = ShopPartner::create([
+                    'atelier_id' => $atelierId,
+                    'name' => trim($fields['name']),
+                    'phone' => $fields['phone'] ?? null,
+                    'capital_amount' => $capital,
+                    'is_active' => array_key_exists('is_active', $fields) ? (bool) $fields['is_active'] : true,
+                    'notes' => $fields['notes'] ?? null,
+                ]);
+
+                $movement = null;
+                if ($recordCash && $capital >= 0.01) {
+                    $movement = ShopPartnerCapitalService::recordCashChange(
+                        $atelierId,
+                        $partner,
+                        0,
+                        $capital,
+                        [
+                            'shop_account_id' => $fields['shop_account_id'] ?? null,
+                            'user_name' => $actor['user_name'],
+                            'notes' => $fields['notes'] ?? null,
+                        ]
+                    );
+                }
+
+                $serialized = ShopPartnerService::serializePartner($partner->fresh());
+                $shares = ShopPartnerService::shareSnapshot($atelierId);
+                $cashNote = $this->capitalCashNote($movement, $recordCash, $capital >= 0.01);
+                ShopPartnerActivityLog::record([
+                    'atelier_id' => $atelierId,
+                    'action' => ShopPartnerActivityLog::ACTION_PARTNER_CREATE,
+                    'user_id' => $actor['user_id'],
+                    'user_name' => $actor['user_name'],
+                    'partner_id' => (int) $partner->id,
+                    'message' => sprintf(
+                        'ثبت شریک «%s» با سرمایه %s تومان (سهم %s٪)%s',
+                        $serialized['name'],
+                        number_format((float) $serialized['capital_amount'], 0),
+                        rtrim(rtrim(number_format((float) $serialized['share_percent'], 4, '.', ''), '0'), '.'),
+                        $cashNote !== '' ? ' · '.$cashNote : ''
+                    ),
+                    'payload' => [
+                        'partner' => $serialized,
+                        'shares_after' => $shares,
+                        'capital_movement' => $this->serializeCapitalMovement($movement),
+                        'record_cash' => $recordCash,
+                    ],
+                ]);
+
+                return $partner;
+            });
+        } catch (InvalidArgumentException $e) {
+            return response(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
+        } catch (RuntimeException $e) {
+            return response(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
+        }
 
         return response([
-            'message' => 'شریک ثبت شد.',
-            'data' => $serialized,
+            'message' => $recordCash && $capital >= 0.01
+                ? 'شریک ثبت شد و پول سرمایه به حساب و دفتر نشست.'
+                : 'شریک ثبت شد.',
+            'data' => ShopPartnerService::serializePartner($partner->fresh()),
         ], 201);
     }
 
@@ -102,74 +140,126 @@ class ShopPartnerController extends Controller
             'capital_amount' => 'sometimes|required|numeric|min:0',
             'is_active' => 'nullable|boolean',
             'notes' => 'nullable|string|max:2000',
+            'record_cash' => 'nullable|boolean',
+            'shop_account_id' => 'nullable|integer|exists:shop_accounts,id',
         ]);
 
         $sharesBefore = ShopPartnerService::shareSnapshot($atelierId);
         $before = ShopPartnerService::serializePartner($shopPartner);
-
-        if (isset($fields['name'])) {
-            $shopPartner->name = trim($fields['name']);
-        }
-        if (array_key_exists('phone', $fields)) {
-            $shopPartner->phone = $fields['phone'];
-        }
-        if (isset($fields['capital_amount'])) {
-            $shopPartner->capital_amount = round((float) $fields['capital_amount'], 2);
-        }
-        if (array_key_exists('is_active', $fields)) {
-            $shopPartner->is_active = (bool) $fields['is_active'];
-        }
-        if (array_key_exists('notes', $fields)) {
-            $shopPartner->notes = $fields['notes'];
-        }
-        $shopPartner->save();
-
-        $after = ShopPartnerService::serializePartner($shopPartner->fresh());
-        $sharesAfter = ShopPartnerService::shareSnapshot($atelierId);
-        $changes = $this->partnerFieldChanges($before, $after);
+        $capitalBefore = round((float) $shopPartner->capital_amount, 2);
+        $capitalAfter = isset($fields['capital_amount'])
+            ? round((float) $fields['capital_amount'], 2)
+            : $capitalBefore;
+        $capitalChanged = abs($capitalAfter - $capitalBefore) >= 0.01;
+        $recordCash = $capitalChanged && $this->wantsCapitalCash($request, true);
         $actor = $this->settlementActor($request);
-        $messageParts = [];
-        foreach ($changes as $key => $diff) {
-            if ($key === 'capital_amount') {
-                $messageParts[] = sprintf(
-                    'سرمایه %s → %s',
-                    number_format((float) $diff['from'], 0),
-                    number_format((float) $diff['to'], 0)
-                );
-            } elseif ($key === 'share_percent') {
-                $messageParts[] = sprintf('سهم %s٪ → %s٪', $diff['from'], $diff['to']);
-            } elseif ($key === 'is_active') {
-                $messageParts[] = ($diff['to'] ? 'فعال شد' : 'غیرفعال شد');
-            } elseif ($key === 'name') {
-                $messageParts[] = sprintf('نام «%s» → «%s»', $diff['from'], $diff['to']);
-            } elseif ($key === 'phone') {
-                $messageParts[] = 'تغییر موبایل';
-            } elseif ($key === 'notes') {
-                $messageParts[] = 'تغییر یادداشت';
-            }
-        }
-        if ($messageParts === []) {
-            $messageParts[] = 'بدون تغییر مؤثر';
-        }
 
-        ShopPartnerActivityLog::record([
-            'atelier_id' => $atelierId,
-            'action' => ShopPartnerActivityLog::ACTION_PARTNER_UPDATE,
-            'user_id' => $actor['user_id'],
-            'user_name' => $actor['user_name'],
-            'partner_id' => (int) $shopPartner->id,
-            'message' => 'ویرایش «'.$after['name'].'»: '.implode(' · ', $messageParts),
-            'payload' => [
-                'before' => $before,
-                'after' => $after,
-                'changes' => $changes,
-                'shares_before' => $sharesBefore,
-                'shares_after' => $sharesAfter,
-            ],
-        ]);
+        try {
+            $after = DB::transaction(function () use (
+                $atelierId,
+                $shopPartner,
+                $fields,
+                $before,
+                $sharesBefore,
+                $capitalBefore,
+                $capitalAfter,
+                $capitalChanged,
+                $recordCash,
+                $actor
+            ) {
+                if (isset($fields['name'])) {
+                    $shopPartner->name = trim($fields['name']);
+                }
+                if (array_key_exists('phone', $fields)) {
+                    $shopPartner->phone = $fields['phone'];
+                }
+                if (isset($fields['capital_amount'])) {
+                    $shopPartner->capital_amount = $capitalAfter;
+                }
+                if (array_key_exists('is_active', $fields)) {
+                    $shopPartner->is_active = (bool) $fields['is_active'];
+                }
+                if (array_key_exists('notes', $fields)) {
+                    $shopPartner->notes = $fields['notes'];
+                }
+                $shopPartner->save();
+
+                $movement = null;
+                if ($recordCash) {
+                    $movement = ShopPartnerCapitalService::recordCashChange(
+                        $atelierId,
+                        $shopPartner->fresh(),
+                        $capitalBefore,
+                        $capitalAfter,
+                        [
+                            'shop_account_id' => $fields['shop_account_id'] ?? null,
+                            'user_name' => $actor['user_name'],
+                            'notes' => $fields['notes'] ?? null,
+                        ]
+                    );
+                }
+
+                $after = ShopPartnerService::serializePartner($shopPartner->fresh());
+                $sharesAfter = ShopPartnerService::shareSnapshot($atelierId);
+                $changes = $this->partnerFieldChanges($before, $after);
+                $messageParts = [];
+                foreach ($changes as $key => $diff) {
+                    if ($key === 'capital_amount') {
+                        $messageParts[] = sprintf(
+                            'سرمایه %s → %s',
+                            number_format((float) $diff['from'], 0),
+                            number_format((float) $diff['to'], 0)
+                        );
+                    } elseif ($key === 'share_percent') {
+                        $messageParts[] = sprintf('سهم %s٪ → %s٪', $diff['from'], $diff['to']);
+                    } elseif ($key === 'is_active') {
+                        $messageParts[] = ($diff['to'] ? 'فعال شد' : 'غیرفعال شد');
+                    } elseif ($key === 'name') {
+                        $messageParts[] = sprintf('نام «%s» → «%s»', $diff['from'], $diff['to']);
+                    } elseif ($key === 'phone') {
+                        $messageParts[] = 'تغییر موبایل';
+                    } elseif ($key === 'notes') {
+                        $messageParts[] = 'تغییر یادداشت';
+                    }
+                }
+                $cashNote = $this->capitalCashNote($movement, $recordCash, $capitalChanged);
+                if ($cashNote !== '') {
+                    $messageParts[] = $cashNote;
+                }
+                if ($messageParts === []) {
+                    $messageParts[] = 'بدون تغییر مؤثر';
+                }
+
+                ShopPartnerActivityLog::record([
+                    'atelier_id' => $atelierId,
+                    'action' => ShopPartnerActivityLog::ACTION_PARTNER_UPDATE,
+                    'user_id' => $actor['user_id'],
+                    'user_name' => $actor['user_name'],
+                    'partner_id' => (int) $shopPartner->id,
+                    'message' => 'ویرایش «'.$after['name'].'»: '.implode(' · ', $messageParts),
+                    'payload' => [
+                        'before' => $before,
+                        'after' => $after,
+                        'changes' => $changes,
+                        'shares_before' => $sharesBefore,
+                        'shares_after' => $sharesAfter,
+                        'capital_movement' => $this->serializeCapitalMovement($movement),
+                        'record_cash' => $recordCash,
+                    ],
+                ]);
+
+                return $after;
+            });
+        } catch (InvalidArgumentException $e) {
+            return response(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
+        } catch (RuntimeException $e) {
+            return response(['message' => $e->getMessage(), 'error' => $e->getMessage()], 422);
+        }
 
         return response([
-            'message' => 'شریک به‌روز شد.',
+            'message' => $recordCash
+                ? 'شریک به‌روز شد و گردش پول سرمایه در حساب و دفتر ثبت شد.'
+                : 'شریک به‌روز شد.',
             'data' => $after,
         ], 200);
     }
@@ -184,10 +274,23 @@ class ShopPartnerController extends Controller
             return response(['message' => 'این شریک متعلق به فروشگاه شما نیست.'], 403);
         }
 
+        $postedCapital = ShopPartnerCapitalService::netPostedCapital($atelierId, (int) $shopPartner->id);
+        if ($postedCapital >= 0.01) {
+            return response([
+                'message' => 'این شریک سرمایه ثبت‌شده در حساب دارد. اول سرمایه را با برداشت از حساب صفر کنید.',
+            ], 422);
+        }
+
         $sharesBefore = ShopPartnerService::shareSnapshot($atelierId);
         $before = ShopPartnerService::serializePartner($shopPartner);
         $partnerId = (int) $shopPartner->id;
         $shopPartner->delete();
+        if (ShopPartnerCapitalMovement::tableReady()) {
+            ShopPartnerCapitalMovement::query()
+                ->where('atelier_id', $atelierId)
+                ->where('partner_id', $partnerId)
+                ->update(['partner_id' => null]);
+        }
         $sharesAfter = ShopPartnerService::shareSnapshot($atelierId);
         $actor = $this->settlementActor($request);
 
@@ -305,6 +408,55 @@ class ShopPartnerController extends Controller
             'message' => 'پرداخت سود شریک ثبت شد.',
             'data' => $this->serializeSettlement($settlement),
         ], 201);
+    }
+
+    protected function wantsCapitalCash(Request $request, bool $default): bool
+    {
+        if (! $request->exists('record_cash')) {
+            return $default;
+        }
+
+        return $request->boolean('record_cash');
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function serializeCapitalMovement(?ShopPartnerCapitalMovement $movement): ?array
+    {
+        if (! $movement) {
+            return null;
+        }
+
+        $account = $movement->shopAccount;
+
+        return [
+            'id' => (int) $movement->id,
+            'direction' => (string) $movement->direction,
+            'amount' => round((float) $movement->amount, 2),
+            'shop_account_id' => (int) $movement->shop_account_id,
+            'shop_account_name' => $account ? (string) $account->name : null,
+            'occurred_on' => optional($movement->occurred_on)->toDateString(),
+            'occurred_on_jalali' => $movement->occurred_on_jalali,
+        ];
+    }
+
+    protected function capitalCashNote(?ShopPartnerCapitalMovement $movement, bool $recordCash, bool $capitalTouched): string
+    {
+        if ($movement) {
+            $accountName = $movement->shopAccount?->name ?: 'حساب';
+            $amount = number_format((float) $movement->amount, 0);
+            if ($movement->isIncoming()) {
+                return 'واریز '.$amount.' تومان به '.$accountName;
+            }
+
+            return 'برداشت '.$amount.' تومان از '.$accountName;
+        }
+        if ($capitalTouched && ! $recordCash) {
+            return 'فقط اصلاح عدد سهم، بدون جابه‌جایی پول';
+        }
+
+        return '';
     }
 
     /**

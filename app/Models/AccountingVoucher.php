@@ -71,6 +71,8 @@ class AccountingVoucher extends Model
 
     public const SOURCE_PARTNER_SETTLEMENT = 'partner_settlement';
 
+    public const SOURCE_PARTNER_CAPITAL = 'partner_capital';
+
     protected $fillable = [
         'atelier_id',
         'number',

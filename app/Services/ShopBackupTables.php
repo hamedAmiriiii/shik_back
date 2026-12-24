@@ -367,6 +367,14 @@ class ShopBackupTables
                 ],
             ],
             [
+                'name' => 'shop_partner_capital_movements',
+                'scope' => 'atelier',
+                'fks' => [
+                    'partner_id' => 'shop_partners',
+                    'shop_account_id' => 'shop_accounts',
+                ],
+            ],
+            [
                 'name' => 'incomes',
                 'scope' => 'atelier',
                 'fks' => [],
@@ -715,6 +723,7 @@ class ShopBackupTables
             \App\Models\AccountingVoucher::SOURCE_MANUAL_TRADE => 'manual_trades',
             \App\Models\AccountingVoucher::SOURCE_INCOME => 'cheques',
             \App\Models\AccountingVoucher::SOURCE_PARTNER_SETTLEMENT => 'shop_partner_settlements',
+            \App\Models\AccountingVoucher::SOURCE_PARTNER_CAPITAL => 'shop_partner_capital_movements',
         ];
     }
 }
