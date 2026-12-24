@@ -53,6 +53,7 @@ class ShopBackupService
                 'سهمیه پیامک فروشگاه حفظ می‌شود.',
                 'کدینگ، اسناد و آرتیکل حسابداری هم در پشتیبان است.',
                 'بازدید روغن، فاکتور رسمی، کمپین باشگاه مشتریان و شمارنده فیش روزانه هم پشتیبان می‌شود.',
+                'مواد مصرفی، پیش‌فاکتور، دسته چک، پیش‌پرداخت ذینفع، حقوق تکمیلی و اسناد مودیان هم پشتیبان می‌شود.',
             ],
         ];
     }
@@ -157,7 +158,9 @@ class ShopBackupService
                     $this->deleteShopData($atelierId);
                     $restored = $this->insertTables($atelierId, $tables);
                     $this->updateForeignKeys($tables);
+                    $this->rewriteEmbeddedIds($tables);
                     $this->rewriteActiveSourceKeys($atelierId);
+                    $this->clearDerivedShopRows($atelierId);
                     $this->restoreFiles($atelierId, $tables, $zip);
                     $this->restoreAtelierMeta($atelier, $manifest, $zip);
                 });
@@ -665,6 +668,147 @@ class ShopBackupService
         }
 
         return $updates;
+    }
+
+    /**
+     * شناسه‌هایی که داخل JSON مانده‌اند بعد از ساخت ردیف‌های جدید عوض می‌شوند.
+     *
+     * @param  array<string, mixed>  $tables
+     */
+    private function rewriteEmbeddedIds(array $tables): void
+    {
+        if (Schema::hasTable('proforma_invoices') && Schema::hasColumn('proforma_invoices', 'items')) {
+            foreach ($tables['proforma_invoices'] ?? [] as $row) {
+                if (! is_array($row) || empty($row['id'])) {
+                    continue;
+                }
+                $newId = $this->idMaps['proforma_invoices'][(int) $row['id']] ?? null;
+                if (! $newId) {
+                    continue;
+                }
+                $items = $this->decodeEmbedded($row['items'] ?? null);
+                if (! is_array($items)) {
+                    continue;
+                }
+                foreach ($items as $index => $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+                    foreach ([
+                        'product_id' => 'products',
+                        'produced_good_id' => 'produced_goods',
+                        'raw_material_id' => 'raw_materials',
+                    ] as $col => $refTable) {
+                        if (array_key_exists($col, $item)) {
+                            $items[$index][$col] = $this->mappedId($refTable, $item[$col] ?? null);
+                        }
+                    }
+                }
+                DB::table('proforma_invoices')->where('id', $newId)->update([
+                    'items' => json_encode($items, JSON_UNESCAPED_UNICODE),
+                ]);
+            }
+        }
+
+        if (Schema::hasTable('produced_goods') && Schema::hasColumn('produced_goods', 'layer_order')) {
+            foreach ($tables['produced_goods'] ?? [] as $row) {
+                if (! is_array($row) || empty($row['id']) || ! array_key_exists('layer_order', $row)) {
+                    continue;
+                }
+                $newId = $this->idMaps['produced_goods'][(int) $row['id']] ?? null;
+                if (! $newId) {
+                    continue;
+                }
+                $layers = $this->decodeEmbedded($row['layer_order'] ?? null);
+                if (! is_array($layers)) {
+                    continue;
+                }
+                foreach ($layers as $index => $layer) {
+                    if (is_array($layer)) {
+                        $old = $layer['raw_material_id'] ?? $layer['id'] ?? null;
+                        $mapped = $this->mappedId('raw_materials', $old);
+                        $layers[$index]['raw_material_id'] = $mapped;
+                        if (array_key_exists('id', $layer)) {
+                            $layers[$index]['id'] = $mapped;
+                        }
+                    } else {
+                        $layers[$index] = $this->mappedId('raw_materials', $layer);
+                    }
+                }
+                DB::table('produced_goods')->where('id', $newId)->update([
+                    'layer_order' => json_encode($layers, JSON_UNESCAPED_UNICODE),
+                ]);
+            }
+        }
+
+        if (! Schema::hasTable('table_order_items')) {
+            return;
+        }
+
+        $columns = Schema::getColumnListing('table_order_items');
+        $jsonCols = array_values(array_intersect(['removed_ingredients', 'extra_ingredients'], $columns));
+        if ($jsonCols === []) {
+            return;
+        }
+
+        foreach ($tables['table_order_items'] ?? [] as $row) {
+            if (! is_array($row) || empty($row['id'])) {
+                continue;
+            }
+            $newId = $this->idMaps['table_order_items'][(int) $row['id']] ?? null;
+            if (! $newId) {
+                continue;
+            }
+            $updates = [];
+            foreach ($jsonCols as $col) {
+                $lines = $this->decodeEmbedded($row[$col] ?? null);
+                if (! is_array($lines)) {
+                    continue;
+                }
+                foreach ($lines as $index => $line) {
+                    if (! is_array($line)) {
+                        continue;
+                    }
+                    if (array_key_exists('raw_material_id', $line)) {
+                        $lines[$index]['raw_material_id'] = $this->mappedId('raw_materials', $line['raw_material_id']);
+                    }
+                    if (array_key_exists('id', $line)) {
+                        $lines[$index]['id'] = $this->mappedId('raw_materials', $line['id']);
+                    }
+                }
+                $updates[$col] = json_encode($lines, JSON_UNESCAPED_UNICODE);
+            }
+            if ($updates !== []) {
+                DB::table('table_order_items')->where('id', $newId)->update($updates);
+            }
+        }
+    }
+
+    /**
+     * @param  mixed  $value
+     * @return mixed
+     */
+    private function decodeEmbedded($value)
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+        if (! is_string($value) || trim($value) === '') {
+            return null;
+        }
+        $decoded = json_decode($value, true);
+
+        return json_last_error() === JSON_ERROR_NONE ? $decoded : null;
+    }
+
+    private function clearDerivedShopRows(int $atelierId): void
+    {
+        if (Schema::hasTable('low_stock_reports') && Schema::hasColumn('low_stock_reports', 'atelier_id')) {
+            DB::table('low_stock_reports')->where('atelier_id', $atelierId)->delete();
+        }
+        if (Schema::hasTable('moadian_api_logs') && Schema::hasColumn('moadian_api_logs', 'atelier_id')) {
+            DB::table('moadian_api_logs')->where('atelier_id', $atelierId)->delete();
+        }
     }
 
     private function rewriteActiveSourceKeys(int $atelierId): void

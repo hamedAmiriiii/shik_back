@@ -85,7 +85,7 @@ class AccountingHealthCheck extends Command
                 break;
             }
         }
-        $backupOk = ShopBackupTables::VERSION >= 3
+        $backupOk = ShopBackupTables::VERSION >= 4
             && $accountIdx !== false
             && $voucherIdx !== false
             && $lineIdx !== false
@@ -99,11 +99,18 @@ class AccountingHealthCheck extends Command
             && in_array('user_credit_grants', $backupNames, true)
             && in_array('shop_campaigns', $backupNames, true)
             && in_array('shop_daily_ticket_counters', $backupNames, true)
-            && in_array('shop_account_balance_adjustments', $backupNames, true);
+            && in_array('shop_account_balance_adjustments', $backupNames, true)
+            && in_array('consumable_materials', $backupNames, true)
+            && in_array('proforma_invoices', $backupNames, true)
+            && in_array('cheque_books', $backupNames, true)
+            && in_array('beneficiary_advance_applications', $backupNames, true)
+            && in_array('accounting_posting_maps', $backupNames, true)
+            && in_array('moadian_documents', $backupNames, true)
+            && in_array('employee_payroll_items', $backupNames, true);
         $checks[] = $this->check(
             'بکاپ',
             $backupOk,
-            'نسخه ۳، دفتر، روغن، فاکتور رسمی، کمپین اعتبار و شمارنده فیش در پشتیبان است',
+            'نسخه ۴، دفتر، انبار مصرفی، پیش‌فاکتور، دسته چک، پیش‌پرداخت و مودیان در پشتیبان است',
             'تعریف پشتیبان حسابداری ناقص است'
         );
 

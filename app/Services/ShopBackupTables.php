@@ -10,7 +10,7 @@ class ShopBackupTables
 {
     public const FORMAT = 'atelier-shop-backup';
 
-    public const VERSION = 3;
+    public const VERSION = 4;
 
     /**
      * تنظیماتی که متعلق به پلتفرم است و با بازگردانی عوض نمی‌شود.
@@ -54,6 +54,13 @@ class ShopBackupTables
                 ],
             ],
             [
+                'name' => 'accounting_posting_maps',
+                'scope' => 'atelier',
+                'fks' => [
+                    'account_id' => 'accounting_accounts',
+                ],
+            ],
+            [
                 'name' => 'settings',
                 'scope' => 'atelier',
                 'fks' => [],
@@ -72,6 +79,23 @@ class ShopBackupTables
             ],
             [
                 'name' => 'shop_loyalty_credit_tiers',
+                'scope' => 'atelier',
+                'fks' => [],
+            ],
+            [
+                'name' => 'moadian_shop_settings',
+                'scope' => 'atelier',
+                'fks' => [
+                    'start_purchase_id' => 'purchases',
+                ],
+            ],
+            [
+                'name' => 'moadian_stuff_ids',
+                'scope' => 'atelier',
+                'fks' => [],
+            ],
+            [
+                'name' => 'moadian_serial_counters',
                 'scope' => 'atelier',
                 'fks' => [],
             ],
@@ -119,6 +143,12 @@ class ShopBackupTables
                 'name' => 'raw_materials',
                 'scope' => 'atelier',
                 'fks' => [],
+                'files' => ['layer_image_path'],
+            ],
+            [
+                'name' => 'consumable_materials',
+                'scope' => 'atelier',
+                'fks' => [],
             ],
             [
                 'name' => 'low_stock_reports',
@@ -129,6 +159,7 @@ class ShopBackupTables
                 'name' => 'produced_goods',
                 'scope' => 'atelier',
                 'fks' => [],
+                'files' => ['cover_image_path'],
             ],
             [
                 'name' => 'category_produced_good',
@@ -149,6 +180,7 @@ class ShopBackupTables
                     'produced_good_id' => 'produced_goods',
                     'raw_material_id' => 'raw_materials',
                     'ingredient_produced_good_id' => 'produced_goods',
+                    'consumable_material_id' => 'consumable_materials',
                 ],
             ],
             [
@@ -161,6 +193,27 @@ class ShopBackupTables
                 'scope' => 'atelier',
                 'fks' => [],
                 'skip_columns' => ['user_id'],
+            ],
+            [
+                'name' => 'employee_payroll_item_templates',
+                'scope' => 'atelier',
+                'fks' => [
+                    'shop_employee_id' => 'shop_employees',
+                ],
+            ],
+            [
+                'name' => 'employee_loans',
+                'scope' => 'atelier',
+                'fks' => [
+                    'shop_employee_id' => 'shop_employees',
+                ],
+            ],
+            [
+                'name' => 'employee_attendance_days',
+                'scope' => 'atelier',
+                'fks' => [
+                    'shop_employee_id' => 'shop_employees',
+                ],
             ],
             [
                 'name' => 'shop_tables',
@@ -299,6 +352,28 @@ class ShopBackupTables
                 ],
             ],
             [
+                'name' => 'cheque_books',
+                'scope' => 'atelier',
+                'fks' => [
+                    'shop_account_id' => 'shop_accounts',
+                ],
+            ],
+            [
+                'name' => 'cheque_book_leaves',
+                'scope' => 'parent',
+                'parent' => 'cheque_books',
+                'parent_key' => 'cheque_book_id',
+                'fks' => [
+                    'cheque_book_id' => 'cheque_books',
+                    'cheque_id' => 'cheques',
+                ],
+            ],
+            [
+                'name' => 'proforma_invoices',
+                'scope' => 'atelier',
+                'fks' => [],
+            ],
+            [
                 'name' => 'carts',
                 'scope' => 'atelier',
                 'fks' => [
@@ -342,6 +417,16 @@ class ShopBackupTables
                     'shop_account_id' => 'shop_accounts',
                     'cheque_id' => 'cheques',
                     'beneficiary_id' => 'user_shiksho',
+                    'accounting_account_id' => 'accounting_accounts',
+                ],
+                'typed_fks' => [
+                    'credit_source_id' => [
+                        'column' => 'credit_source',
+                        'map' => [
+                            'loyalty_purchase' => 'purchases',
+                            'purchase_return' => 'purchase_item_returns',
+                        ],
+                    ],
                 ],
             ],
             [
@@ -375,6 +460,15 @@ class ShopBackupTables
                 ],
             ],
             [
+                'name' => 'shop_partner_activity_logs',
+                'scope' => 'atelier',
+                'fks' => [
+                    'partner_id' => 'shop_partners',
+                    'settlement_id' => 'shop_partner_settlements',
+                ],
+                'skip_columns' => ['user_id'],
+            ],
+            [
                 'name' => 'incomes',
                 'scope' => 'atelier',
                 'fks' => [],
@@ -388,6 +482,11 @@ class ShopBackupTables
                     'invoice_id' => 'invoices',
                     'expense_id' => 'expenses',
                     'income_id' => 'incomes',
+                    'cheque_book_leaf_id' => 'cheque_book_leaves',
+                    'transferred_to_beneficiary_id' => 'user_shiksho',
+                    'transferred_to_invoice_id' => 'invoices',
+                    'transferred_to_expense_id' => 'expenses',
+                    'transfer_document_payment_id' => 'document_payments',
                 ],
             ],
             [
@@ -405,6 +504,15 @@ class ShopBackupTables
                 'scope' => 'atelier',
                 'fks' => [
                     'raw_material_id' => 'raw_materials',
+                    'invoice_id' => 'invoices',
+                    'invoice_item_id' => 'invoice_items',
+                ],
+            ],
+            [
+                'name' => 'consumable_material_lots',
+                'scope' => 'atelier',
+                'fks' => [
+                    'consumable_material_id' => 'consumable_materials',
                     'invoice_id' => 'invoices',
                     'invoice_item_id' => 'invoice_items',
                 ],
@@ -446,6 +554,24 @@ class ShopBackupTables
                     'inventory_waste_id' => 'inventory_wastes',
                     'raw_material_lot_id' => 'raw_material_lots',
                     'production_id' => 'productions',
+                ],
+            ],
+            [
+                'name' => 'consumable_withdrawals',
+                'scope' => 'atelier',
+                'fks' => [
+                    'consumable_material_id' => 'consumable_materials',
+                    'production_id' => 'productions',
+                ],
+            ],
+            [
+                'name' => 'consumable_withdrawal_slices',
+                'scope' => 'parent',
+                'parent' => 'consumable_withdrawals',
+                'parent_key' => 'consumable_withdrawal_id',
+                'fks' => [
+                    'consumable_withdrawal_id' => 'consumable_withdrawals',
+                    'consumable_material_lot_id' => 'consumable_material_lots',
                 ],
             ],
             [
@@ -494,6 +620,33 @@ class ShopBackupTables
                 ],
             ],
             [
+                'name' => 'moadian_documents',
+                'scope' => 'atelier',
+                'fks' => [
+                    'purchase_id' => 'purchases',
+                    'reference_document_id' => 'moadian_documents',
+                ],
+                'skip_columns' => ['user_id'],
+            ],
+            [
+                'name' => 'moadian_document_items',
+                'scope' => 'parent',
+                'parent' => 'moadian_documents',
+                'parent_key' => 'moadian_document_id',
+                'fks' => [
+                    'moadian_document_id' => 'moadian_documents',
+                    'purchased_product_id' => 'purchased_products',
+                ],
+            ],
+            [
+                'name' => 'moadian_sale_links',
+                'scope' => 'atelier',
+                'fks' => [
+                    'purchase_id' => 'purchases',
+                    'head_document_id' => 'moadian_documents',
+                ],
+            ],
+            [
                 'name' => 'shop_daily_ticket_counters',
                 'scope' => 'atelier',
                 'fks' => [],
@@ -536,6 +689,7 @@ class ShopBackupTables
                 'fks' => [
                     'purchase_id' => 'purchases',
                     'shop_account_id' => 'shop_accounts',
+                    'cheque_id' => 'cheques',
                 ],
             ],
             [
@@ -555,6 +709,7 @@ class ShopBackupTables
                     'product_id' => 'products',
                     'produced_good_id' => 'produced_goods',
                     'raw_material_id' => 'raw_materials',
+                    'shop_account_id' => 'shop_accounts',
                 ],
             ],
             [
@@ -582,6 +737,8 @@ class ShopBackupTables
                 'fks' => [
                     'table_order_id' => 'table_orders',
                     'product_id' => 'products',
+                    'produced_good_id' => 'produced_goods',
+                    'raw_material_id' => 'raw_materials',
                 ],
             ],
             [
@@ -592,6 +749,13 @@ class ShopBackupTables
                     'expense_id' => 'expenses',
                 ],
                 'skip_columns' => ['paid_by_user_id'],
+            ],
+            [
+                'name' => 'employee_payroll_items',
+                'scope' => 'atelier',
+                'fks' => [
+                    'payroll_id' => 'employee_payrolls',
+                ],
             ],
             [
                 'name' => 'employee_payroll_payments',
@@ -674,6 +838,35 @@ class ShopBackupTables
                 'rewrite_active_source_key' => true,
             ],
             [
+                'name' => 'beneficiary_advances',
+                'scope' => 'atelier',
+                'fks' => [
+                    'beneficiary_id' => 'user_shiksho',
+                    'cheque_id' => 'cheques',
+                    'settled_invoice_id' => 'invoices',
+                    'settled_expense_id' => 'expenses',
+                ],
+            ],
+            [
+                'name' => 'beneficiary_advance_applications',
+                'scope' => 'atelier',
+                'fks' => [
+                    'advance_id' => 'beneficiary_advances',
+                    'invoice_id' => 'invoices',
+                    'expense_id' => 'expenses',
+                    'document_payment_id' => 'document_payments',
+                ],
+            ],
+            [
+                'name' => 'accounting_audit_logs',
+                'scope' => 'atelier',
+                'fks' => [
+                    'voucher_id' => 'accounting_vouchers',
+                    'related_voucher_id' => 'accounting_vouchers',
+                ],
+                'skip_columns' => ['user_id'],
+            ],
+            [
                 'name' => 'accounting_lines',
                 'scope' => 'parent',
                 'parent' => 'accounting_vouchers',
@@ -716,8 +909,11 @@ class ShopBackupTables
             \App\Models\AccountingVoucher::SOURCE_BALANCE_ADJUST => 'shop_account_balance_adjustments',
             \App\Models\AccountingVoucher::SOURCE_EXPENSE => 'expenses',
             \App\Models\AccountingVoucher::SOURCE_INVOICE => 'invoices',
+            \App\Models\AccountingVoucher::SOURCE_INVOICE_VAT => 'invoices',
+            \App\Models\AccountingVoucher::SOURCE_EXPENSE_VAT => 'expenses',
             \App\Models\AccountingVoucher::SOURCE_DOCUMENT_PAYMENT => 'document_payments',
             \App\Models\AccountingVoucher::SOURCE_PRODUCTION => 'productions',
+            \App\Models\AccountingVoucher::SOURCE_INVENTORY_WASTE => 'inventory_wastes',
             \App\Models\AccountingVoucher::SOURCE_PURCHASE_RETURN => 'purchase_item_returns',
             \App\Models\AccountingVoucher::SOURCE_PAYROLL_PAYMENT => 'employee_payroll_payments',
             \App\Models\AccountingVoucher::SOURCE_MANUAL_TRADE => 'manual_trades',

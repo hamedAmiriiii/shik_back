@@ -42,6 +42,9 @@ class ShopGoogleSheetExportService
         'api_token',
         'two_factor_secret',
         'two_factor_recovery_codes',
+        'private_key',
+        'certificate',
+        'tsp_credentials',
     ];
 
     /** @var GoogleSheetsClient */
