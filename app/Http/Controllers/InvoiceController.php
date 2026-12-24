@@ -360,12 +360,24 @@ class InvoiceController extends Controller
             'amount' => 'sometimes|nullable|numeric|min:0',
             'title' => 'sometimes|required|string|max:255',
             'description' => 'nullable|string',
-            'date' => 'sometimes|required|date',
+            'date' => 'nullable',
+            'invoice_date' => 'nullable',
             'image' => 'nullable',
             'image_base64' => 'nullable|string',
             'remove_image' => 'nullable|boolean',
             'discount_amount' => 'sometimes|nullable|numeric|min:0',
         ], PurchaseVatService::requestRules(), $this->paymentAccountRules('invoices'), ShopBeneficiaryService::requestRules('invoices'), DocumentPaymentService::requestRules()));
+
+        unset($fields['invoice_date']);
+        if ($request->exists('date') || $request->exists('invoice_date')) {
+            $resolvedDate = $this->resolveInvoiceDate($request);
+            if (! $resolvedDate) {
+                return response()->json(['message' => 'تاریخ فاکتور نامعتبر است.'], 422);
+            }
+            $fields['date'] = $resolvedDate;
+        } else {
+            unset($fields['date']);
+        }
 
         $beneficiaryError = ShopBeneficiaryService::applyToFields((int) $invoice->atelier_id, $fields, true, 'invoices');
         if ($beneficiaryError) {
