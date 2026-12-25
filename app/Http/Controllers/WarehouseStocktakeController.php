@@ -7,6 +7,19 @@ use Illuminate\Http\Request;
 
 class WarehouseStocktakeController extends Controller
 {
+    public function productionWeek(Request $request, WarehouseStocktakeService $service)
+    {
+        $atelierId = $this->assertShopFeature(
+            $request,
+            \App\Services\ShopFeatureFlags::PRODUCED_GOODS,
+            'کالای تولیدی برای این فروشگاه فعال نیست.'
+        );
+
+        $weekOffset = (int) $request->input('week', 0);
+
+        return response()->json($service->productionWeekReport($atelierId, $weekOffset), 200);
+    }
+
     public function apply(Request $request, WarehouseStocktakeService $service)
     {
         $atelierId = $this->staffShopAtelierId($request);

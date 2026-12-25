@@ -9,7 +9,10 @@ use App\Models\Production;
 use App\Models\RawMaterial;
 use App\Models\RawMaterialLot;
 use App\Tools\ProductQuantityTools;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Morilog\Jalali\Jalalian;
 use RuntimeException;
 
 class WarehouseStocktakeService
@@ -47,6 +50,107 @@ class WarehouseStocktakeService
             self::WAREHOUSE_PRODUCED_SEMI,
             self::WAREHOUSE_CONSUMABLE,
         ];
+    }
+
+    /**
+     * آمار تولید هفتهٔ جاری برای کالای آماده و نیمه‌آماده.
+     * هفته از شنبه شروع می‌شود. تعدیل انبارگردانی جزو تولید حساب نمی‌شود.
+     *
+     * @return array<string, mixed>
+     */
+    public function productionWeekReport(int $atelierId, int $weekOffset = 0): array
+    {
+        $weekOffset = max(-52, min(0, $weekOffset));
+        $today = Carbon::now('Asia/Tehran')->startOfDay();
+        $daysSinceSaturday = ($today->dayOfWeek + 1) % 7;
+        $weekStart = $today->copy()->subDays($daysSinceSaturday)->addWeeks($weekOffset);
+        $weekEnd = $weekStart->copy()->addDays(6);
+
+        $dayNames = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
+        $days = [];
+        for ($i = 0; $i < 7; $i++) {
+            $date = $weekStart->copy()->addDays($i);
+            $days[] = [
+                'key' => $date->toDateString(),
+                'label' => $dayNames[$i],
+                'date' => $date->toDateString(),
+                'date_jalali' => Jalalian::fromCarbon($date)->format('Y/m/d'),
+            ];
+        }
+
+        $empty = [
+            'week_offset' => $weekOffset,
+            'week_start' => $weekStart->toDateString(),
+            'week_end' => $weekEnd->toDateString(),
+            'week_start_jalali' => Jalalian::fromCarbon($weekStart)->format('Y/m/d'),
+            'week_end_jalali' => Jalalian::fromCarbon($weekEnd)->format('Y/m/d'),
+            'days' => $days,
+            'rows' => [],
+        ];
+
+        if (! Schema::hasTable('produced_goods') || ! Schema::hasTable('productions')) {
+            return $empty;
+        }
+
+        $goods = ProducedGood::query()
+            ->where('atelier_id', $atelierId)
+            ->orderBy('name')
+            ->get();
+
+        $qtyByGoodDay = [];
+        $productions = Production::query()
+            ->where('atelier_id', $atelierId)
+            ->whereBetween('created_at', [
+                $weekStart->copy()->startOfDay()->toDateTimeString(),
+                $weekEnd->copy()->endOfDay()->toDateTimeString(),
+            ])
+            ->get(['produced_good_id', 'quantity_kg', 'note', 'created_at']);
+
+        foreach ($productions as $production) {
+            $note = trim((string) ($production->note ?? ''));
+            if ($note !== '' && mb_strpos($note, 'انبارگردانی') === 0) {
+                continue;
+            }
+            $goodId = (int) $production->produced_good_id;
+            $day = Carbon::parse($production->created_at)->timezone('Asia/Tehran')->toDateString();
+            if (! isset($qtyByGoodDay[$goodId])) {
+                $qtyByGoodDay[$goodId] = [];
+            }
+            $qtyByGoodDay[$goodId][$day] = ($qtyByGoodDay[$goodId][$day] ?? 0) + (float) $production->quantity_kg;
+        }
+
+        $rows = [];
+        foreach ($goods as $good) {
+            $dayQty = [];
+            $total = 0.0;
+            foreach ($days as $day) {
+                $qty = round((float) ($qtyByGoodDay[(int) $good->id][$day['key']] ?? 0), 6);
+                $dayQty[] = $qty;
+                $total += $qty;
+            }
+            $rows[] = [
+                'id' => (int) $good->id,
+                'name' => (string) $good->name,
+                'kind' => $good->isFinalProduct() ? 'final' : 'semi',
+                'kind_label' => $good->isFinalProduct() ? 'آماده' : 'نیمه‌آماده',
+                'unit_type' => $good->unitType(),
+                'unit_label' => $good->unitLabelFa(),
+                'days' => $dayQty,
+                'total' => round($total, 6),
+            ];
+        }
+
+        usort($rows, function ($a, $b) {
+            if ($a['kind'] !== $b['kind']) {
+                return $a['kind'] === 'final' ? -1 : 1;
+            }
+
+            return strcmp((string) $a['name'], (string) $b['name']);
+        });
+
+        $empty['rows'] = $rows;
+
+        return $empty;
     }
 
     /**
