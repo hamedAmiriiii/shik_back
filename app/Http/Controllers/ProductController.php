@@ -6,16 +6,21 @@ use App\Models\Category;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\ProducedGood;
+use App\Models\Production;
+use App\Models\RawMaterial;
 use App\Services\ProducedGoodCostService;
+use App\Services\RawMaterialFifoService;
 use App\Tools\ImageTools;
 use App\Tools\PriceTools;
 use App\Tools\ProductQuantityTools;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Morilog\Jalali\Jalalian;
 
 class ProductController extends Controller
 {
@@ -526,6 +531,11 @@ class ProductController extends Controller
     public function bestSelling(Request $request)
     {
         $atelierId = $this->shopAtelierIdOrAbort($request);
+
+        if ($request->boolean('sold_only') || $request->filled('types') || $request->filled('start_date') || $request->filled('end_date')) {
+            return $this->soldItemsReport($request, $atelierId);
+        }
+
         $limit = max(1, min((int) $request->input('limit', 10), 100));
 
         $salesQuery = $this->bestSellingSalesQuery($atelierId);
@@ -656,6 +666,293 @@ class ProductController extends Controller
                 $q->where('purchases.atelier_id', $atelierId)
                     ->orWhereNull('purchases.atelier_id');
             });
+    }
+
+    /**
+     * فروش واقعی کالاها در بازه، برای همه نوع کالا.
+     * تعداد بعد از برگشت خط فاکتور حساب می‌شود.
+     */
+    private function soldItemsReport(Request $request, int $atelierId)
+    {
+        $types = $this->soldReportTypes($request);
+        [$start, $end] = $this->soldReportRange($request);
+        $limit = max(1, min((int) $request->input('limit', 5000), 5000));
+
+        $rows = [];
+        if (in_array('product', $types, true)) {
+            $rows = array_merge($rows, $this->soldProductRows($atelierId, $start, $end));
+        }
+        if (in_array('produced_final', $types, true) || in_array('produced_semi', $types, true)) {
+            $rows = array_merge($rows, $this->soldProducedRows($atelierId, $start, $end, $types));
+        }
+        if (in_array('raw', $types, true)) {
+            $rows = array_merge($rows, $this->soldRawRows($atelierId, $start, $end));
+        }
+
+        usort($rows, function ($a, $b) {
+            if ($a['total_sold'] === $b['total_sold']) {
+                return strcmp((string) $a['name'], (string) $b['name']);
+            }
+
+            return $a['total_sold'] < $b['total_sold'] ? 1 : -1;
+        });
+
+        return response(array_slice($rows, 0, $limit), 200)
+            ->header('X-Atelier-Id', (string) $atelierId);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function soldReportTypes(Request $request): array
+    {
+        $allowed = ['product', 'produced_final', 'produced_semi', 'raw'];
+        $raw = trim((string) $request->input('types', ''));
+        if ($raw === '') {
+            return $allowed;
+        }
+
+        $types = [];
+        foreach (explode(',', $raw) as $part) {
+            $type = trim($part);
+            if (in_array($type, $allowed, true) && ! in_array($type, $types, true)) {
+                $types[] = $type;
+            }
+        }
+
+        return $types;
+    }
+
+    /**
+     * @return array{0: ?Carbon, 1: ?Carbon}
+     */
+    private function soldReportRange(Request $request): array
+    {
+        $start = $this->soldReportDay($request->input('start_date'), false);
+        $end = $this->soldReportDay($request->input('end_date'), true);
+        if ($start && $end && $start->gt($end)) {
+            abort(response()->json(['message' => 'تاریخ شروع باید قبل از تاریخ پایان یا همان روز باشد.'], 422));
+        }
+
+        return [$start, $end];
+    }
+
+    private function soldReportDay($value, bool $endOfDay): ?Carbon
+    {
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return null;
+        }
+
+        try {
+            $carbon = Jalalian::fromFormat('Y-m-d', str_replace('/', '-', $raw))
+                ->toCarbon()
+                ->timezone('Asia/Tehran');
+        } catch (\Throwable $e) {
+            abort(response()->json(['message' => 'تاریخ نامعتبر است.'], 422));
+        }
+
+        return $endOfDay ? $carbon->endOfDay() : $carbon->startOfDay();
+    }
+
+    private function soldLinesQuery(int $atelierId, ?Carbon $start, ?Carbon $end)
+    {
+        $query = DB::table('purchased_products')
+            ->join('purchases', 'purchased_products.purchase_id', '=', 'purchases.id')
+            ->where(function ($q) use ($atelierId) {
+                $q->where('purchases.atelier_id', $atelierId)
+                    ->orWhereNull('purchases.atelier_id');
+            })
+            ->where('purchased_products.quantity', '>', 0);
+
+        if ($start) {
+            $query->where('purchases.created_at', '>=', $start->toDateTimeString());
+        }
+        if ($end) {
+            $query->where('purchases.created_at', '<=', $end->toDateTimeString());
+        }
+
+        return $query;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function soldProductRows(int $atelierId, ?Carbon $start, ?Carbon $end): array
+    {
+        $query = $this->soldLinesQuery($atelierId, $start, $end)
+            ->join('products', 'purchased_products.product_id', '=', 'products.id')
+            ->where('products.atelier_id', $atelierId)
+            ->whereNotNull('purchased_products.product_id');
+
+        if (Schema::hasColumn('purchased_products', 'produced_good_id')) {
+            $query->whereNull('purchased_products.produced_good_id');
+        }
+        if (Schema::hasColumn('purchased_products', 'raw_material_id')) {
+            $query->whereNull('purchased_products.raw_material_id');
+        }
+
+        $sold = $query
+            ->select('purchased_products.product_id', DB::raw('SUM(purchased_products.quantity) as total_sold'))
+            ->groupBy('purchased_products.product_id')
+            ->pluck('total_sold', 'product_id');
+
+        if ($sold->isEmpty()) {
+            return [];
+        }
+
+        $products = Product::query()
+            ->where('atelier_id', $atelierId)
+            ->whereIn('id', $sold->keys()->all())
+            ->with('images')
+            ->get()
+            ->keyBy('id');
+
+        $rows = [];
+        foreach ($sold as $productId => $totalSold) {
+            $product = $products->get((int) $productId);
+            if (! $product) {
+                continue;
+            }
+            $image = null;
+            if ($product->relationLoaded('images') && $product->images->isNotEmpty()) {
+                $image = $product->images->first()->image_url ?? null;
+            }
+            $unitType = $product->unit_type ?? Product::UNIT_PIECE;
+            $rows[] = [
+                'id' => (int) $product->id,
+                'name' => (string) $product->name,
+                'kind' => 'product',
+                'kind_label' => 'کالای عادی',
+                'total_sold' => round((float) $totalSold, 3),
+                'unit_label' => ProductQuantityTools::unitLabel($unitType),
+                'sale_price' => (float) $product->sale_price,
+                'quantity' => (float) $product->quantity,
+                'image' => $image,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  list<string>  $types
+     * @return list<array<string, mixed>>
+     */
+    private function soldProducedRows(int $atelierId, ?Carbon $start, ?Carbon $end, array $types): array
+    {
+        if (! Schema::hasColumn('purchased_products', 'produced_good_id') || ! Schema::hasTable('produced_goods')) {
+            return [];
+        }
+
+        $sold = $this->soldLinesQuery($atelierId, $start, $end)
+            ->join('produced_goods', 'purchased_products.produced_good_id', '=', 'produced_goods.id')
+            ->where('produced_goods.atelier_id', $atelierId)
+            ->whereNotNull('purchased_products.produced_good_id')
+            ->select('purchased_products.produced_good_id', DB::raw('SUM(purchased_products.quantity) as total_sold'))
+            ->groupBy('purchased_products.produced_good_id')
+            ->pluck('total_sold', 'produced_good_id');
+
+        if ($sold->isEmpty()) {
+            return [];
+        }
+
+        $goods = ProducedGood::query()
+            ->where('atelier_id', $atelierId)
+            ->whereIn('id', $sold->keys()->all())
+            ->get()
+            ->keyBy('id');
+
+        $stockById = [];
+        if (Schema::hasTable('productions')) {
+            $stockById = Production::query()
+                ->whereIn('produced_good_id', $sold->keys()->all())
+                ->select('produced_good_id', DB::raw('SUM(remaining_kg) as stock'))
+                ->groupBy('produced_good_id')
+                ->pluck('stock', 'produced_good_id')
+                ->all();
+        }
+
+        $wantFinal = in_array('produced_final', $types, true);
+        $wantSemi = in_array('produced_semi', $types, true);
+        $rows = [];
+        foreach ($sold as $goodId => $totalSold) {
+            $good = $goods->get((int) $goodId);
+            if (! $good) {
+                continue;
+            }
+            $isFinal = $good->isFinalProduct();
+            if ($isFinal && ! $wantFinal) {
+                continue;
+            }
+            if (! $isFinal && ! $wantSemi) {
+                continue;
+            }
+            $rows[] = [
+                'id' => (int) $good->id,
+                'name' => (string) $good->name,
+                'kind' => $isFinal ? 'produced_final' : 'produced_semi',
+                'kind_label' => $isFinal ? 'کالای تولیدی آماده' : 'کالای تولیدی نیمه‌آماده',
+                'total_sold' => round((float) $totalSold, 3),
+                'unit_label' => $good->unitLabelFa(),
+                'sale_price' => (float) ($good->sale_price ?? 0),
+                'quantity' => round((float) ($stockById[$good->id] ?? 0), 3),
+                'image' => trim((string) ($good->cover_image_url ?? '')) ?: null,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function soldRawRows(int $atelierId, ?Carbon $start, ?Carbon $end): array
+    {
+        if (! Schema::hasColumn('purchased_products', 'raw_material_id') || ! Schema::hasTable('raw_materials')) {
+            return [];
+        }
+
+        $sold = $this->soldLinesQuery($atelierId, $start, $end)
+            ->join('raw_materials', 'purchased_products.raw_material_id', '=', 'raw_materials.id')
+            ->where('raw_materials.atelier_id', $atelierId)
+            ->whereNotNull('purchased_products.raw_material_id')
+            ->select('purchased_products.raw_material_id', DB::raw('SUM(purchased_products.quantity) as total_sold'))
+            ->groupBy('purchased_products.raw_material_id')
+            ->pluck('total_sold', 'raw_material_id');
+
+        if ($sold->isEmpty()) {
+            return [];
+        }
+
+        $materials = RawMaterial::query()
+            ->where('atelier_id', $atelierId)
+            ->whereIn('id', $sold->keys()->all())
+            ->get()
+            ->keyBy('id');
+
+        $fifo = app(RawMaterialFifoService::class);
+        $rows = [];
+        foreach ($sold as $materialId => $totalSold) {
+            $material = $materials->get((int) $materialId);
+            if (! $material) {
+                continue;
+            }
+            $fifo->attachStock($material);
+            $rows[] = [
+                'id' => (int) $material->id,
+                'name' => (string) $material->name,
+                'kind' => 'raw',
+                'kind_label' => 'مواد اولیه',
+                'total_sold' => round((float) $totalSold, 3),
+                'unit_label' => $material->unitLabelFa(),
+                'sale_price' => (float) ($material->sale_price ?? 0),
+                'quantity' => round((float) $material->getAttribute('stock_kg'), 3),
+                'image' => null,
+            ];
+        }
+
+        return $rows;
     }
 
     /**

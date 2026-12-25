@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\ConsumableMaterial;
 use App\Models\ConsumableMaterialLot;
 use App\Models\ProducedGood;
+use App\Models\Product;
 use App\Models\Production;
 use App\Models\RawMaterial;
 use App\Models\RawMaterialLot;
@@ -17,6 +18,8 @@ use RuntimeException;
 
 class WarehouseStocktakeService
 {
+    public const WAREHOUSE_PRODUCT = 'product';
+
     public const WAREHOUSE_RAW = 'raw';
 
     public const WAREHOUSE_PRODUCED_FINAL = 'produced_final';
@@ -45,6 +48,7 @@ class WarehouseStocktakeService
     public static function warehouses(): array
     {
         return [
+            self::WAREHOUSE_PRODUCT,
             self::WAREHOUSE_RAW,
             self::WAREHOUSE_PRODUCED_FINAL,
             self::WAREHOUSE_PRODUCED_SEMI,
@@ -251,6 +255,9 @@ class WarehouseStocktakeService
      */
     private function applyOne(int $atelierId, string $warehouse, int $id, float $actual, string $note): array
     {
+        if ($warehouse === self::WAREHOUSE_PRODUCT) {
+            return $this->applyProduct($atelierId, $id, $actual, $note);
+        }
         if ($warehouse === self::WAREHOUSE_RAW) {
             return $this->applyRaw($atelierId, $id, $actual, $note);
         }
@@ -261,6 +268,39 @@ class WarehouseStocktakeService
         $expectFinal = $warehouse === self::WAREHOUSE_PRODUCED_FINAL;
 
         return $this->applyProduced($atelierId, $id, $actual, $note, $expectFinal);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function applyProduct(int $atelierId, int $id, float $actual, string $note): array
+    {
+        $product = Product::query()
+            ->where('atelier_id', $atelierId)
+            ->where('id', $id)
+            ->lockForUpdate()
+            ->first();
+        if (! $product) {
+            throw new RuntimeException('کالای عادی یافت نشد.');
+        }
+
+        $unitType = $product->unit_type ?? Product::UNIT_PIECE;
+        $quantityError = ProductQuantityTools::validateProductStockQuantity($actual, $unitType);
+        if ($quantityError) {
+            throw new RuntimeException($quantityError);
+        }
+
+        $actual = ProductQuantityTools::normalize($actual, $unitType);
+        $system = ProductQuantityTools::normalize($product->quantity, $unitType);
+        $delta = round($actual - $system, 3);
+        if (abs($delta) < 0.001) {
+            return $this->skippedResult(self::WAREHOUSE_PRODUCT, $id, (string) $product->name, $system, $actual);
+        }
+
+        $product->quantity = $actual;
+        $product->save();
+
+        return $this->appliedResult(self::WAREHOUSE_PRODUCT, $id, (string) $product->name, $system, $actual, $delta, $actual);
     }
 
     /**
