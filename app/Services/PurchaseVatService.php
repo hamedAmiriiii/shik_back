@@ -135,6 +135,9 @@ class PurchaseVatService
         if ($model instanceof Invoice && Schema::hasColumn('invoices', 'discount_amount')) {
             $payable = round($payable - (float) ($model->discount_amount ?? 0), 2);
         }
+        if ($model instanceof Expense && Schema::hasColumn('expenses', 'discount_amount')) {
+            $payable = round($payable - (float) ($model->discount_amount ?? 0), 2);
+        }
 
         return max(0, $payable);
     }

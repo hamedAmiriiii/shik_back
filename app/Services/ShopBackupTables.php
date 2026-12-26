@@ -419,6 +419,7 @@ class ShopBackupTables
                     'beneficiary_id' => 'user_shiksho',
                     'accounting_account_id' => 'accounting_accounts',
                 ],
+                'files' => ['image_path'],
                 'typed_fks' => [
                     'credit_source_id' => [
                         'column' => 'credit_source',
@@ -427,6 +428,16 @@ class ShopBackupTables
                             'purchase_return' => 'purchase_item_returns',
                         ],
                     ],
+                ],
+            ],
+            [
+                'name' => 'expense_items',
+                'scope' => 'parent',
+                'parent' => 'expenses',
+                'parent_key' => 'expense_id',
+                'fks' => [
+                    'expense_id' => 'expenses',
+                    'accounting_account_id' => 'accounting_accounts',
                 ],
             ],
             [

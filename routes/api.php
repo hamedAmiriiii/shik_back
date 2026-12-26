@@ -351,6 +351,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::get('expenses-by-category', [\App\Http\Controllers\ExpenseController::class, 'byCategory']);
     Route::post('expenses/{expense}/settle', [\App\Http\Controllers\ExpenseController::class, 'settle']);
     Route::post('expenses/{expense}/apply-advance', [\App\Http\Controllers\ExpenseController::class, 'applyAdvance']);
+    Route::post('expenses/{expense}/convert-to-invoice', [\App\Http\Controllers\ExpenseController::class, 'convertToInvoice']);
     Route::resource('expenses', \App\Http\Controllers\ExpenseController::class);
     Route::get('proforma-invoices', [\App\Http\Controllers\ProformaInvoiceController::class, 'index']);
     Route::post('proforma-invoices', [\App\Http\Controllers\ProformaInvoiceController::class, 'store']);
@@ -427,6 +428,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::resource('invoices', \App\Http\Controllers\InvoiceController::class);
     Route::post('invoices/{invoice}/settle', [\App\Http\Controllers\InvoiceController::class, 'settle']);
     Route::post('invoices/{invoice}/apply-advance', [\App\Http\Controllers\InvoiceController::class, 'applyAdvance']);
+    Route::post('invoices/{invoice}/convert-to-expense', [\App\Http\Controllers\InvoiceController::class, 'convertToExpense']);
     Route::post('invoices/{invoice}/image', [\App\Http\Controllers\InvoiceController::class, 'uploadImage']);
     Route::delete('invoices/{invoice}/image', [\App\Http\Controllers\InvoiceController::class, 'deleteImage']);
 

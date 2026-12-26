@@ -4,6 +4,9 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use App\Models\Cheque;
 use Morilog\Jalali\Jalalian;
 
@@ -15,16 +18,31 @@ class Expense extends Model
     {
         parent::boot();
 
+        static::creating(function (Expense $expense) {
+            if (! Schema::hasColumn('expenses', 'number') || $expense->number) {
+                return;
+            }
+
+            $query = static::query();
+            if ($expense->atelier_id) {
+                $query->where('atelier_id', $expense->atelier_id);
+            } else {
+                $query->whereNull('atelier_id');
+            }
+
+            $expense->number = ((int) $query->lockForUpdate()->max('number')) + 1;
+        });
+
         static::saving(function (Expense $expense) {
             \App\Services\ShopBeneficiaryService::assignUnknownIfEmpty($expense);
         });
     }
 
     protected $fillable = [
-        'user_name', 'date', 'amount', 'vat_mode', 'vat_percent', 'vat_amount',
-        'title', 'type', 'credit_source', 'credit_source_id',
+        'user_name', 'date', 'amount', 'vat_mode', 'vat_percent', 'vat_amount', 'discount_amount',
+        'title', 'description', 'type', 'credit_source', 'credit_source_id',
         'atelier_id', 'accounting_account_id', 'beneficiary_id', 'shop_account_id',
-        'payment_method', 'payment_status', 'paid_at', 'cheque_id',
+        'payment_method', 'payment_status', 'paid_at', 'cheque_id', 'image_path',
     ];
 
     protected $casts = [
@@ -32,7 +50,9 @@ class Expense extends Model
         'amount' => 'decimal:2',
         'vat_percent' => 'decimal:2',
         'vat_amount' => 'decimal:2',
+        'discount_amount' => 'decimal:2',
         'paid_at' => 'datetime',
+        'number' => 'integer',
     ];
 
     protected $appends = [
@@ -40,6 +60,9 @@ class Expense extends Model
         'payment_status_label',
         'is_customer_credit',
         'payable_amount',
+        'image_url',
+        'has_items',
+        'amount_source',
     ];
 
     public function getPayableAmountAttribute(): float
@@ -59,6 +82,52 @@ class Expense extends Model
     public function accountingAccount()
     {
         return $this->belongsTo(AccountingAccount::class, 'accounting_account_id');
+    }
+
+    public function items(): HasMany
+    {
+        return $this->hasMany(ExpenseItem::class)->orderBy('sort_order')->orderBy('id');
+    }
+
+    public function getImageUrlAttribute(): ?string
+    {
+        $path = $this->attributes['image_path'] ?? null;
+        if (! $path) {
+            return null;
+        }
+
+        return Storage::url($path);
+    }
+
+    public function getHasItemsAttribute(): bool
+    {
+        return $this->hasLineItems();
+    }
+
+    public function getAmountSourceAttribute(): string
+    {
+        return $this->hasLineItems() ? 'items' : 'manual';
+    }
+
+    public function hasLineItems(): bool
+    {
+        if (! Schema::hasTable('expense_items')) {
+            return false;
+        }
+        if ($this->relationLoaded('items')) {
+            return $this->items->isNotEmpty();
+        }
+
+        return $this->items()->exists();
+    }
+
+    public function itemsSum(): float
+    {
+        if ($this->relationLoaded('items')) {
+            return round((float) $this->items->sum('total'), 2);
+        }
+
+        return round((float) $this->items()->sum('total'), 2);
     }
 
     /**

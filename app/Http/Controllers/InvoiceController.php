@@ -6,6 +6,7 @@ use App\Models\Invoice;
 use App\Models\InvoiceItem;
 use App\Services\AccountingDocumentPoster;
 use App\Services\ConsumableInvoiceSyncService;
+use App\Services\DocumentKindTransferService;
 use App\Services\DocumentPaymentService;
 use App\Services\ProductInvoiceSyncService;
 use App\Services\PurchaseVatService;
@@ -614,6 +615,26 @@ class InvoiceController extends Controller
         }
 
         return response(['message' => 'فاکتور با موفقیت حذف شد'], 200);
+    }
+
+    /**
+     * انتقال فاکتور خرید به هزینه
+     * POST /api/invoices/{invoice}/convert-to-expense
+     */
+    public function convertToExpense(Request $request, Invoice $invoice)
+    {
+        $this->assertModelBelongsToStaffAtelier($request, $invoice);
+
+        try {
+            $expense = (new DocumentKindTransferService())->invoiceToExpense($invoice);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response([
+            'message' => 'فاکتور به هزینه منتقل شد. ردیف‌ها را از جزئیات هزینه به تفصیل درست وصل کنید.',
+            'expense' => $expense,
+        ], 200);
     }
 
     /**

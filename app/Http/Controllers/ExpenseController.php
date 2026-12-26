@@ -4,11 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\AccountingAccount;
 use App\Models\Expense;
+use App\Models\ExpenseItem;
 use App\Models\Invoice;
 use App\Models\ManualTrade;
 use App\Services\AccountingDocumentPoster;
 use App\Services\ChartOfAccountsSeeder;
 use App\Services\CustomerCreditExpenseService;
+use App\Services\DocumentKindTransferService;
 use App\Services\DocumentPaymentService;
 use App\Services\PurchaseVatService;
 use App\Services\ShopBeneficiaryService;
@@ -34,6 +36,9 @@ class ExpenseController extends Controller
 
         if (\Illuminate\Support\Facades\Schema::hasColumn('expenses', 'accounting_account_id')) {
             $query->with('accountingAccount:id,code,name');
+        }
+        if ($this->supportsExpenseItems()) {
+            $query->with(['items.accountingAccount:id,code,name']);
         }
 
         if ($this->supportsPaymentAccount('expenses')) {
@@ -105,6 +110,11 @@ class ExpenseController extends Controller
                     // جستجو بر اساس عنوان هزینه
                     if (isset($searchDataModel->title)) {
                         $q->where('title', 'like', '%' . $searchDataModel->title . '%');
+                        if ($this->supportsExpenseItems()) {
+                            $q->orWhereHas('items', function ($iq) use ($searchDataModel) {
+                                $iq->where('title', 'like', '%'.$searchDataModel->title.'%');
+                            });
+                        }
                     }
                     // جستجو بر اساس نوع هزینه
                     if (isset($searchDataModel->type)) {
@@ -179,15 +189,12 @@ class ExpenseController extends Controller
             }
         }
 
-        $expenses = $query->paginate();
-
-        $needBreakdown = $request->boolean('with_payment_breakdown')
-            || in_array($request->input('payment_status'), ['unpaid', 'partial'], true);
-        if ($needBreakdown && DocumentPaymentService::supportsSplits()) {
-            $expenses->getCollection()->transform(function (Expense $expense) {
-                return $this->withAccount($expense);
-            });
-        }
+        $perPage = max(1, min(100, (int) $request->input('per_page', 20)));
+        $page = max(1, (int) $request->input('page', 1));
+        $expenses = $query->paginate($perPage, ['*'], 'page', $page);
+        $expenses->getCollection()->transform(function (Expense $expense) {
+            return $this->withAccount($expense);
+        });
 
         return response($expenses, 200);
     }
@@ -205,9 +212,9 @@ class ExpenseController extends Controller
         }
 
         $this->mergeRequestPayload($request, [
-            'amount', 'title', 'type', 'date', 'shop_account_id', 'payment_method', 'cheque', 'cheque_id',
+            'amount', 'title', 'description', 'type', 'date', 'shop_account_id', 'payment_method', 'cheque', 'cheque_id',
             'payments', 'cash_amount', 'cheque_amount', 'credit_amount', 'beneficiary_id', 'user_shiksho_id',
-            'accounting_account_id',
+            'accounting_account_id', 'items', 'discount_amount',
         ]);
         $paymentsRaw = $request->input('payments');
         if (is_string($paymentsRaw) && $paymentsRaw !== '') {
@@ -216,18 +223,35 @@ class ExpenseController extends Controller
                 $request->merge(['payments' => $decoded]);
             }
         }
+        $this->decodeItemsPayload($request);
+
+        $itemRows = $this->normalizedItemsFromRequest($request);
+        if ($itemRows === null) {
+            return response()->json(['message' => 'فرمت آیتم‌های هزینه نامعتبر است.'], 422);
+        }
+        $itemsSent = $this->itemsWereSent($request);
 
         $fields = $request->validate(array_merge([
-            'amount' => 'required|numeric|min:0',
+            'amount' => ($itemsSent && $itemRows !== [] ? 'nullable' : 'required').'|numeric|min:0',
             'title' => 'required|string|max:255',
+            'description' => 'nullable|string',
             'type' => 'nullable|in:جاری,سرمایه',
             'date' => 'nullable',
             'accounting_account_id' => 'nullable|integer',
+            'discount_amount' => 'sometimes|nullable|numeric|min:0',
         ], PurchaseVatService::requestRules(), $this->paymentAccountRules('expenses'), DocumentPaymentService::requestRules(), ShopBeneficiaryService::requestRules('expenses')));
 
         $accountLinkError = $this->applyExpenseAccount($atelierId, $fields);
         if ($accountLinkError) {
             return response()->json(['message' => $accountLinkError], 422);
+        }
+        $itemAccountError = $this->applyItemAccounts($atelierId, $itemRows);
+        if ($itemAccountError) {
+            return response()->json(['message' => $itemAccountError], 422);
+        }
+        if ($itemRows !== []) {
+            $fields['amount'] = $this->sumItemTotals($itemRows);
+            $fields = $this->applyItemHeaderTotals($fields, $itemRows);
         }
 
         $beneficiaryError = ShopBeneficiaryService::applyToFields($atelierId, $fields, false, 'expenses');
@@ -253,11 +277,20 @@ class ExpenseController extends Controller
             $fields['type'] = 'جاری';
         }
         $fields['atelier_id'] = $atelierId;
+        if (! Schema::hasColumn('expenses', 'description')) {
+            unset($fields['description']);
+        }
+        if (! Schema::hasColumn('expenses', 'discount_amount')) {
+            unset($fields['discount_amount']);
+        }
 
         try {
             PurchaseVatService::applyToCreateFields($atelierId, $fields, 'expenses');
-            $payable = round((float) $fields['amount'] + (float) ($fields['vat_amount'] ?? 0), 2);
-            $expense = DB::transaction(function () use ($fields, $atelierId, $request, $payable) {
+            $discount = Schema::hasColumn('expenses', 'discount_amount')
+                ? round(max(0, (float) ($fields['discount_amount'] ?? 0)), 2)
+                : 0.0;
+            $payable = round(max(0, (float) $fields['amount'] + (float) ($fields['vat_amount'] ?? 0) - $discount), 2);
+            $expense = DB::transaction(function () use ($fields, $atelierId, $request, $payable, $itemRows) {
                 $paymentSource = $fields;
                 $payment = DocumentPaymentService::resolveOnCreate(
                     $atelierId,
@@ -269,8 +302,9 @@ class ExpenseController extends Controller
                 $fields = array_merge($fields, $payment);
 
                 $expense = Expense::create($fields);
+                $this->syncExpenseItems($expense, $itemRows);
                 DocumentPaymentService::attachChequeFromRequest($expense, $paymentSource, $fields['user_name']);
-                AccountingDocumentPoster::syncExpense($expense->fresh(['payments', 'accountingAccount']));
+                AccountingDocumentPoster::syncExpense($expense->fresh(['payments', 'accountingAccount', 'items']));
 
                 return $expense;
             });
@@ -299,9 +333,9 @@ class ExpenseController extends Controller
         $this->assertModelBelongsToStaffAtelier($request, $expense);
 
         $this->mergeRequestPayload($request, [
-            'user_name', 'amount', 'title', 'type', 'date', 'shop_account_id', 'payment_method', 'cheque', 'cheque_id',
+            'user_name', 'amount', 'title', 'description', 'type', 'date', 'shop_account_id', 'payment_method', 'cheque', 'cheque_id',
             'payments', 'cash_amount', 'cheque_amount', 'credit_amount', 'beneficiary_id', 'user_shiksho_id',
-            'accounting_account_id', 'vat_mode', 'vat_percent', 'vat_amount',
+            'accounting_account_id', 'vat_mode', 'vat_percent', 'vat_amount', 'items', 'discount_amount', 'settle_delta',
         ]);
         $paymentsRaw = $request->input('payments');
         if (is_string($paymentsRaw) && $paymentsRaw !== '') {
@@ -310,14 +344,26 @@ class ExpenseController extends Controller
                 $request->merge(['payments' => $decoded]);
             }
         }
+        $this->decodeItemsPayload($request);
+
+        if ($this->supportsExpenseItems()) {
+            $expense->loadMissing('items');
+        }
+        $itemRows = $this->normalizedItemsFromRequest($request);
+        if ($itemRows === null) {
+            return response()->json(['message' => 'فرمت آیتم‌های هزینه نامعتبر است.'], 422);
+        }
+        $itemsSent = $this->itemsWereSent($request);
 
         $fields = $request->validate(array_merge([
             'user_name' => 'sometimes|required|string',
-            'amount' => 'sometimes|required|numeric|min:0',
+            'amount' => 'sometimes|nullable|numeric|min:0',
             'title' => 'sometimes|required|string|max:255',
+            'description' => 'nullable|string',
             'type' => 'sometimes|required|in:جاری,سرمایه',
             'date' => 'nullable',
             'accounting_account_id' => 'nullable|integer',
+            'discount_amount' => 'sometimes|nullable|numeric|min:0',
         ], PurchaseVatService::requestRules(), $this->paymentAccountRules('expenses'), ShopBeneficiaryService::requestRules('expenses'), DocumentPaymentService::requestRules()));
 
         $resolvedDate = $this->resolveExpenseDate($request);
@@ -330,6 +376,27 @@ class ExpenseController extends Controller
         $accountLinkError = $this->applyExpenseAccount((int) $expense->atelier_id, $fields);
         if ($accountLinkError) {
             return response()->json(['message' => $accountLinkError], 422);
+        }
+        $itemAccountError = $this->applyItemAccounts((int) $expense->atelier_id, $itemRows);
+        if ($itemAccountError) {
+            return response()->json(['message' => $itemAccountError], 422);
+        }
+        if ($itemsSent && $itemRows !== []) {
+            $fields['amount'] = $this->sumItemTotals($itemRows);
+            $fields = $this->applyItemHeaderTotals($fields, $itemRows);
+        } elseif ($itemsSent && $itemRows === [] && $expense->hasLineItems()) {
+            // برگشت به هزینه کلی: مبلغ باید جدا ارسال شود
+            if (! array_key_exists('amount', $fields) || $fields['amount'] === null || $fields['amount'] === '') {
+                return response()->json(['message' => 'برای هزینه کلی مبلغ را وارد کنید.'], 422);
+            }
+        } elseif ($expense->hasLineItems() && array_key_exists('amount', $fields)) {
+            unset($fields['amount']);
+        }
+        if (! Schema::hasColumn('expenses', 'description')) {
+            unset($fields['description']);
+        }
+        if (! Schema::hasColumn('expenses', 'discount_amount')) {
+            unset($fields['discount_amount']);
         }
 
         $beneficiaryError = ShopBeneficiaryService::applyToFields((int) $expense->atelier_id, $fields, true, 'expenses');
@@ -346,6 +413,11 @@ class ExpenseController extends Controller
 
         try {
             $newAmount = (float) ($fields['amount'] ?? $expense->amount);
+            if ($itemsSent && $itemRows !== []) {
+                $newAmount = $this->sumItemTotals($itemRows);
+            } elseif (! $itemsSent && $expense->hasLineItems()) {
+                $newAmount = $expense->itemsSum();
+            }
             $vatFields = array_merge([
                 'vat_mode' => $expense->vat_mode ?? PurchaseVatService::MODE_NONE,
                 'vat_percent' => $expense->vat_percent,
@@ -355,14 +427,25 @@ class ExpenseController extends Controller
             $fields['vat_mode'] = $vatNorm['vat_mode'];
             $fields['vat_percent'] = $vatNorm['vat_percent'];
             $fields['vat_amount'] = $vatNorm['vat_amount'];
-            $newPayable = round($newAmount + (float) $vatNorm['vat_amount'], 2);
+            $discount = Schema::hasColumn('expenses', 'discount_amount')
+                ? round(max(0, (float) ($fields['discount_amount'] ?? $expense->discount_amount ?? 0)), 2)
+                : 0.0;
+            if (Schema::hasColumn('expenses', 'discount_amount')) {
+                $fields['discount_amount'] = $discount;
+            }
+            $newPayable = round(max(0, $newAmount + (float) $vatNorm['vat_amount'] - $discount), 2);
             $oldPayable = PurchaseVatService::payableAmount($expense);
+            $payableDelta = round($newPayable - $oldPayable, 2);
             $paymentsReplaced = DocumentPaymentService::requestReplacesSplits($request, $expense);
-            if (
+            if ($payableDelta > 0.01 && DocumentPaymentService::requestSettlesPayableDelta($request)) {
+                $splits = DocumentPaymentService::splitsFromFields($fields, $payableDelta, $expense);
+                DocumentPaymentService::assertAccountSplits((int) $expense->atelier_id, $splits, $expense);
+            } elseif (
                 abs($newPayable - $oldPayable) > 0.01
                 && ($expense->payment_method === DocumentPaymentService::METHOD_MIXED)
                 && ! $paymentsReplaced
                 && ! DocumentPaymentService::requestHasPaymentSplits($request)
+                && ! DocumentPaymentService::requestSettlesPayableDelta($request)
             ) {
                 throw new RuntimeException('مبلغ هزینه عوض شد؛ سهم نقد، چک و نسیه را دوباره ارسال کنید.');
             }
@@ -388,18 +471,39 @@ class ExpenseController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($expense, $fields, $request) {
-                $paymentsReplaced = DocumentPaymentService::requestReplacesSplits($request, $expense);
-                $paymentSource = $paymentsReplaced ? $fields : null;
+            DB::transaction(function () use ($expense, $fields, $request, $itemRows, $itemsSent) {
+                $oldPayable = PurchaseVatService::payableAmount($expense);
+                $settleDelta = DocumentPaymentService::requestSettlesPayableDelta($request);
+                $paymentsReplaced = ! $settleDelta && DocumentPaymentService::requestReplacesSplits($request, $expense);
+                $paymentSource = ($paymentsReplaced || $settleDelta) ? $fields : null;
                 $nextAccountId = $fields['shop_account_id'] ?? null;
                 $previousAccountId = $expense->shop_account_id;
                 DocumentPaymentService::unsetPaymentRequestFields($fields);
+                unset($fields['settle_delta'], $fields['items']);
                 if ($paymentSource) {
                     AccountingDocumentPoster::reverseExpense($expense);
                 }
                 $expense->update($fields);
-                if ($paymentSource) {
-                    DocumentPaymentService::replaceSplits($expense->fresh(), $paymentSource, (string) $expense->user_name);
+                if ($itemsSent) {
+                    $this->syncExpenseItems($expense, $itemRows);
+                    if ($itemRows !== []) {
+                        $expense->update(['amount' => $expense->fresh()->itemsSum()]);
+                    }
+                }
+                $freshExpense = $expense->fresh(['payments']);
+                $newPayable = PurchaseVatService::payableAmount($freshExpense);
+                $payableDelta = round($newPayable - $oldPayable, 2);
+                if ($payableDelta > 0.01 && $settleDelta && $paymentSource) {
+                    DocumentPaymentService::appendPayableIncrease(
+                        $freshExpense,
+                        $paymentSource,
+                        $payableDelta,
+                        (string) $expense->user_name
+                    );
+                } elseif ($payableDelta < -0.01) {
+                    DocumentPaymentService::reducePayableToDocumentAmount($freshExpense);
+                } elseif ($paymentSource && ! $settleDelta) {
+                    DocumentPaymentService::replaceSplits($freshExpense, $paymentSource, (string) $expense->user_name);
                 } else {
                     if ($nextAccountId && (int) $nextAccountId !== (int) $previousAccountId) {
                         DocumentPaymentService::syncSettledAccount($expense->fresh(['payments']), $nextAccountId);
@@ -407,7 +511,7 @@ class ExpenseController extends Controller
                     DocumentPaymentService::alignSplitsToDocumentAmount($expense->fresh(['payments']), true);
                 }
                 DocumentPaymentService::assertSplitsMatchDocument($expense->fresh(['payments']));
-                AccountingDocumentPoster::syncExpense($expense->fresh(['payments']));
+                AccountingDocumentPoster::syncExpense($expense->fresh(['payments', 'items']));
             });
         } catch (RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
@@ -443,6 +547,9 @@ class ExpenseController extends Controller
 
         $expense->loadMissing('payments');
         AccountingDocumentPoster::reverseExpense($expense);
+        if ($this->supportsExpenseItems()) {
+            $expense->items()->delete();
+        }
         $expense->delete();
         return response(['message' => 'هزینه با موفقیت حذف شد'], 200);
     }
@@ -509,11 +616,34 @@ class ExpenseController extends Controller
         ], 200);
     }
 
+    /**
+     * انتقال هزینه به فاکتور خرید
+     * POST /api/expenses/{expense}/convert-to-invoice
+     */
+    public function convertToInvoice(Request $request, Expense $expense)
+    {
+        $this->assertModelBelongsToStaffAtelier($request, $expense);
+
+        try {
+            $invoice = (new DocumentKindTransferService())->expenseToInvoice($expense);
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response([
+            'message' => 'هزینه به فاکتور خرید منتقل شد.',
+            'invoice' => $invoice,
+        ], 200);
+    }
+
     protected function withAccount(Expense $expense): Expense
     {
         $expense->loadMissing(['shopAccount', 'cheque']);
         if (\Illuminate\Support\Facades\Schema::hasColumn('expenses', 'accounting_account_id')) {
             $expense->loadMissing('accountingAccount:id,code,name');
+        }
+        if ($this->supportsExpenseItems()) {
+            $expense->loadMissing(['items.accountingAccount:id,code,name']);
         }
         if (DocumentPaymentService::supportsSplits()) {
             $expense->loadMissing(['payments.cheque', 'payments.shopAccount']);
@@ -647,6 +777,9 @@ class ExpenseController extends Controller
         if (Schema::hasColumn('expenses', 'accounting_account_id')) {
             $query->with('accountingAccount:id,code,name');
         }
+        if ($this->supportsExpenseItems()) {
+            $query->with(['items.accountingAccount:id,code,name']);
+        }
 
         $expenses = $query->orderBy('date', 'desc')->orderBy('id', 'desc')->get();
 
@@ -683,6 +816,25 @@ class ExpenseController extends Controller
         $resolvedByExpenseId = [];
 
         foreach ($expenses as $expense) {
+            if ($this->supportsExpenseItems() && $expense->items->isNotEmpty()) {
+                foreach ($expense->items as $item) {
+                    $accountId = (int) ($item->accounting_account_id ?? 0);
+                    if ($accountId <= 0 || ! isset($allowedLookup[$accountId])) {
+                        $accountId = $this->resolveExpenseCategoryAccountId(
+                            $expense,
+                            $allowedLookup,
+                            $byCode,
+                            $payrollExpenseIds
+                        );
+                    }
+                    if ($accountId <= 0) {
+                        continue;
+                    }
+                    $directAmount[$accountId] = ($directAmount[$accountId] ?? 0) + (float) $item->total;
+                    $directCount[$accountId] = ($directCount[$accountId] ?? 0) + 1;
+                }
+                continue;
+            }
             $accountId = $this->resolveExpenseCategoryAccountId(
                 $expense,
                 $allowedLookup,
@@ -724,6 +876,42 @@ class ExpenseController extends Controller
 
         $items = [];
         foreach ($expenses as $expense) {
+            if ($this->supportsExpenseItems() && $expense->relationLoaded('items') && $expense->items->isNotEmpty()) {
+                foreach ($expense->items as $item) {
+                    $resolvedId = (int) ($item->accounting_account_id ?? 0);
+                    if ($resolvedId <= 0 || ! isset($allowedLookup[$resolvedId])) {
+                        $resolvedId = $this->resolveExpenseCategoryAccountId(
+                            $expense,
+                            $allowedLookup,
+                            $byCode,
+                            $payrollExpenseIds
+                        );
+                    }
+                    if ($resolvedId <= 0) {
+                        continue;
+                    }
+                    if ($selectedAccountId > 0 && ! isset($selectedDescendantIds[$resolvedId])) {
+                        continue;
+                    }
+                    $account = $byId[$resolvedId] ?? null;
+                    $items[] = [
+                        'id' => (int) $expense->id,
+                        'source' => 'expense',
+                        'title' => ($expense->title ? $expense->title.' / ' : '').($item->title ?: 'ردیف'),
+                        'amount' => (float) $item->total,
+                        'type' => $expense->type,
+                        'date' => $expense->date,
+                        'user_name' => $expense->user_name,
+                        'accounting_account_id' => $resolvedId,
+                        'accounting_account' => $account ? [
+                            'id' => (int) $account->id,
+                            'code' => $account->code,
+                            'name' => $account->name,
+                        ] : null,
+                    ];
+                }
+                continue;
+            }
             $resolvedId = $resolvedByExpenseId[(int) $expense->id] ?? 0;
             if ($resolvedId <= 0) {
                 continue;
@@ -1090,6 +1278,254 @@ class ExpenseController extends Controller
             'direct_count' => (int) ($directCount[$id] ?? 0),
             'children' => $children,
         ];
+    }
+
+    protected function supportsExpenseItems(): bool
+    {
+        return Schema::hasTable('expense_items');
+    }
+
+    protected function decodeItemsPayload(Request $request): void
+    {
+        $items = $request->input('items');
+        if (is_string($items) && $items !== '') {
+            $decoded = json_decode($items, true);
+            if (is_array($decoded)) {
+                $request->merge(['items' => $decoded]);
+            }
+        }
+    }
+
+    protected function itemsWereSent(Request $request): bool
+    {
+        return $request->exists('items');
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>|null
+     */
+    protected function normalizedItemsFromRequest(Request $request): ?array
+    {
+        if (! $request->exists('items') && ! $request->has('items')) {
+            return [];
+        }
+
+        $raw = $request->input('items');
+        if ($raw === null || $raw === '') {
+            return [];
+        }
+        if (! is_array($raw)) {
+            return null;
+        }
+
+        $rows = [];
+        foreach (array_values($raw) as $index => $item) {
+            if (! is_array($item)) {
+                return null;
+            }
+            $title = trim((string) ($item['title'] ?? $item['name'] ?? ''));
+            if ($title === '') {
+                return null;
+            }
+            $unitPrice = $item['unit_price'] ?? $item['price'] ?? null;
+            $quantity = $item['quantity'] ?? $item['qty'] ?? null;
+            if ($unitPrice === null || $quantity === null) {
+                return null;
+            }
+            $unitPrice = (float) $unitPrice;
+            $quantity = (float) $quantity;
+            if ($unitPrice < 0 || $quantity <= 0) {
+                return null;
+            }
+            $base = round($unitPrice * $quantity, 2);
+            $vat = $this->normalizeItemVat($item, $base);
+            if ($vat === null) {
+                return null;
+            }
+            $discount = round(max(0, (float) ($item['discount_amount'] ?? $item['discount'] ?? 0)), 2);
+            if ($discount > round($base + $vat['vat_amount'], 2) + 0.001) {
+                return null;
+            }
+            $unit = strtolower(trim((string) ($item['unit_type'] ?? '')));
+            if (! in_array($unit, ['piece', 'kg', 'liter'], true)) {
+                $unit = 'piece';
+            }
+            $rows[] = [
+                'title' => mb_substr($title, 0, 255),
+                'unit_price' => round($unitPrice, 2),
+                'quantity' => round($quantity, 3),
+                'unit_type' => $unit,
+                'total' => $base,
+                'vat_mode' => $vat['vat_mode'],
+                'vat_percent' => $vat['vat_percent'],
+                'vat_amount' => $vat['vat_amount'],
+                'discount_amount' => $discount,
+                'accounting_account_id' => isset($item['accounting_account_id']) ? (int) $item['accounting_account_id'] : 0,
+                'sort_order' => $index,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @return array{vat_mode: string, vat_percent: float|null, vat_amount: float}|null
+     */
+    protected function normalizeItemVat(array $item, float $base): ?array
+    {
+        $mode = strtolower(trim((string) ($item['vat_mode'] ?? 'none')));
+        if (! in_array($mode, ['none', 'percent', 'amount'], true)) {
+            return null;
+        }
+        if ($mode === 'percent') {
+            $percent = round((float) ($item['vat_percent'] ?? 0), 2);
+            if ($percent < 0 || $percent > 100) {
+                return null;
+            }
+
+            return [
+                'vat_mode' => 'percent',
+                'vat_percent' => $percent,
+                'vat_amount' => round($base * $percent / 100, 2),
+            ];
+        }
+        if ($mode === 'amount') {
+            $amount = round((float) ($item['vat_amount'] ?? 0), 2);
+            if ($amount < 0) {
+                return null;
+            }
+
+            return [
+                'vat_mode' => 'amount',
+                'vat_percent' => null,
+                'vat_amount' => $amount,
+            ];
+        }
+
+        return [
+            'vat_mode' => 'none',
+            'vat_percent' => null,
+            'vat_amount' => 0.0,
+        ];
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $rows
+     */
+    protected function sumItemTotals(array $rows): float
+    {
+        $sum = 0.0;
+        foreach ($rows as $row) {
+            $sum += (float) $row['total'];
+        }
+
+        return round($sum, 2);
+    }
+
+    /**
+     * @param  array<string, mixed>  $fields
+     * @param  array<int, array<string, mixed>>  $itemRows
+     * @return array<string, mixed>
+     */
+    protected function applyItemHeaderTotals(array $fields, array $itemRows): array
+    {
+        $lineVat = round(array_sum(array_map(static function (array $row) {
+            return (float) ($row['vat_amount'] ?? 0);
+        }, $itemRows)), 2);
+        $fields['vat_mode'] = $lineVat > 0.009 ? PurchaseVatService::MODE_AMOUNT : PurchaseVatService::MODE_NONE;
+        $fields['vat_percent'] = null;
+        $fields['vat_amount'] = $lineVat;
+        if (Schema::hasColumn('expenses', 'discount_amount')) {
+            $fields['discount_amount'] = round(array_sum(array_map(static function (array $row) {
+                return (float) ($row['discount_amount'] ?? 0);
+            }, $itemRows)), 2);
+        }
+        $firstAccount = 0;
+        $hasCapital = false;
+        $hasOpex = false;
+        foreach ($itemRows as $row) {
+            $accountId = (int) ($row['accounting_account_id'] ?? 0);
+            if ($firstAccount <= 0 && $accountId > 0) {
+                $firstAccount = $accountId;
+            }
+            $account = $accountId > 0 ? AccountingAccount::query()->find($accountId) : null;
+            $capital = $account && strpos((string) $account->code, '121') === 0;
+            $hasCapital = $hasCapital || $capital;
+            $hasOpex = $hasOpex || ! $capital;
+        }
+        if ($firstAccount > 0) {
+            $fields['accounting_account_id'] = $firstAccount;
+        }
+        $fields['type'] = $hasCapital && ! $hasOpex ? 'سرمایه' : 'جاری';
+
+        return $fields;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $itemRows
+     */
+    protected function applyItemAccounts(int $atelierId, array &$itemRows): ?string
+    {
+        if ($itemRows === []) {
+            return null;
+        }
+        if (! $this->supportsExpenseItems()) {
+            return 'جدول جزئیات هزینه آماده نیست. فایل docs/add-expense-items-and-number.sql را اجرا کنید.';
+        }
+        $allowed = ChartOfAccountsSeeder::expenseLinkableAccounts($atelierId)
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+        $accountingOn = $allowed !== [];
+        foreach ($itemRows as $index => $row) {
+            $id = (int) ($row['accounting_account_id'] ?? 0);
+            if ($id <= 0) {
+                if ($accountingOn) {
+                    return 'برای هر ردیف هزینه یک حساب تفصیلی انتخاب کنید.';
+                }
+                $itemRows[$index]['accounting_account_id'] = null;
+                continue;
+            }
+            if ($accountingOn && ! in_array($id, $allowed, true)) {
+                return 'حساب تفصیلی ردیف «'.$row['title'].'» برای هزینه قابل استفاده نیست.';
+            }
+            $itemRows[$index]['accounting_account_id'] = $id;
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $rows
+     */
+    protected function syncExpenseItems(Expense $expense, array $rows): void
+    {
+        if (! $this->supportsExpenseItems()) {
+            if ($rows !== []) {
+                throw new RuntimeException('جدول جزئیات هزینه آماده نیست. فایل docs/add-expense-items-and-number.sql را اجرا کنید.');
+            }
+
+            return;
+        }
+
+        $expense->items()->delete();
+        foreach ($rows as $row) {
+            ExpenseItem::create([
+                'expense_id' => $expense->id,
+                'title' => $row['title'],
+                'unit_price' => $row['unit_price'],
+                'quantity' => $row['quantity'],
+                'unit_type' => $row['unit_type'] ?? 'piece',
+                'total' => $row['total'],
+                'vat_mode' => $row['vat_mode'] ?? 'none',
+                'vat_percent' => $row['vat_percent'] ?? null,
+                'vat_amount' => $row['vat_amount'] ?? 0,
+                'discount_amount' => $row['discount_amount'] ?? 0,
+                'accounting_account_id' => $row['accounting_account_id'] ?: null,
+                'sort_order' => $row['sort_order'] ?? 0,
+            ]);
+        }
     }
 }
 

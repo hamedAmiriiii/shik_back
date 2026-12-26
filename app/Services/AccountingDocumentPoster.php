@@ -7,6 +7,7 @@ use App\Models\AccountingVoucher;
 use App\Models\DocumentPayment;
 use App\Models\EmployeePayrollPayment;
 use App\Models\Expense;
+use App\Models\ExpenseItem;
 use App\Models\Invoice;
 use App\Models\InvoiceItem;
 use Illuminate\Database\Eloquent\Model;
@@ -208,13 +209,15 @@ class AccountingDocumentPoster
                     'بدهی به مشتری'
                 );
             } else {
-                AccountingLedger::push(
-                    $lines,
-                    self::expenseDebitAccountId($expense, $payrollType),
-                    $payable,
-                    0,
-                    $expense->title ?: 'هزینه'
-                );
+                foreach (self::expenseDebitLines($expense, $payable, $payrollType) as $debit) {
+                    AccountingLedger::push(
+                        $lines,
+                        $debit['account_id'],
+                        $debit['amount'],
+                        0,
+                        $debit['description']
+                    );
+                }
                 self::appendPaymentCredits($lines, $atelierId, $expense, $payable);
             }
 
@@ -285,12 +288,14 @@ class AccountingDocumentPoster
                     ];
                 }
             } else {
-                $lines[] = [
-                    'account_id' => self::expenseDebitAccountId($document, null),
-                    'debit' => 0,
-                    'credit' => $vat,
-                    'description' => 'جداسازی ارزش افزوده از هزینه',
-                ];
+                foreach (self::expenseVatCreditLines($document, $vat) as $credit) {
+                    $lines[] = [
+                        'account_id' => $credit['account_id'],
+                        'debit' => 0,
+                        'credit' => $credit['amount'],
+                        'description' => $credit['description'],
+                    ];
+                }
             }
 
             AccountingVoucherService::post(
@@ -577,6 +582,110 @@ class AccountingDocumentPoster
             $amount,
             'حساب پرداختنی'
         );
+    }
+
+    /**
+     * @return list<array{account_id: int, amount: float, description: string}>
+     */
+    protected static function expenseDebitLines(Expense $expense, float $payable, ?string $payrollType = null): array
+    {
+        $expense->loadMissing(['items']);
+        if (! Schema::hasTable('expense_items') || $expense->items->isEmpty()) {
+            return [[
+                'account_id' => self::expenseDebitAccountId($expense, $payrollType),
+                'amount' => $payable,
+                'description' => $expense->title ?: 'هزینه',
+            ]];
+        }
+
+        $lines = [];
+        $allocated = 0.0;
+        $items = $expense->items->values();
+        $last = $items->count() - 1;
+        foreach ($items as $index => $item) {
+            /** @var ExpenseItem $item */
+            $part = $index === $last
+                ? round($payable - $allocated, 2)
+                : $item->linePayable();
+            if ($part < 0.01) {
+                continue;
+            }
+            $allocated = round($allocated + $part, 2);
+            $accountId = (int) ($item->accounting_account_id ?? 0);
+            $lines[] = [
+                'account_id' => $accountId > 0
+                    ? self::validatedExpenseAccountId($expense, $accountId, $payrollType)
+                    : self::expenseDebitAccountId($expense, $payrollType),
+                'amount' => $part,
+                'description' => $item->title ?: ($expense->title ?: 'هزینه'),
+            ];
+        }
+
+        if ($lines === []) {
+            return [[
+                'account_id' => self::expenseDebitAccountId($expense, $payrollType),
+                'amount' => $payable,
+                'description' => $expense->title ?: 'هزینه',
+            ]];
+        }
+
+        return $lines;
+    }
+
+    /**
+     * @return list<array{account_id: int, amount: float, description: string}>
+     */
+    protected static function expenseVatCreditLines(Expense $expense, float $vat): array
+    {
+        $expense->loadMissing(['items']);
+        if (! Schema::hasTable('expense_items') || $expense->items->isEmpty()) {
+            return [[
+                'account_id' => self::expenseDebitAccountId($expense, null),
+                'amount' => $vat,
+                'description' => 'جداسازی ارزش افزوده از هزینه',
+            ]];
+        }
+
+        $lines = [];
+        $allocated = 0.0;
+        $items = $expense->items->values();
+        $last = $items->count() - 1;
+        foreach ($items as $index => $item) {
+            /** @var ExpenseItem $item */
+            $part = $index === $last
+                ? round($vat - $allocated, 2)
+                : round((float) ($item->vat_amount ?? 0), 2);
+            if ($part < 0.01) {
+                continue;
+            }
+            $allocated = round($allocated + $part, 2);
+            $accountId = (int) ($item->accounting_account_id ?? 0);
+            $lines[] = [
+                'account_id' => $accountId > 0
+                    ? self::validatedExpenseAccountId($expense, $accountId, null)
+                    : self::expenseDebitAccountId($expense, null),
+                'amount' => $part,
+                'description' => 'جداسازی ارزش افزوده از '.($item->title ?: 'هزینه'),
+            ];
+        }
+
+        if ($lines === []) {
+            return [[
+                'account_id' => self::expenseDebitAccountId($expense, null),
+                'amount' => $vat,
+                'description' => 'جداسازی ارزش افزوده از هزینه',
+            ]];
+        }
+
+        return $lines;
+    }
+
+    protected static function validatedExpenseAccountId(Expense $expense, int $accountId, ?string $payrollType = null): int
+    {
+        $clone = clone $expense;
+        $clone->accounting_account_id = $accountId;
+
+        return self::expenseDebitAccountId($clone, $payrollType);
     }
 
     protected static function expenseDebitAccountId(Expense $expense, ?string $payrollType = null): int
