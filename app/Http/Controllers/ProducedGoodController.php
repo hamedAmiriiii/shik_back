@@ -460,21 +460,24 @@ class ProducedGoodController extends Controller
         foreach ($rows as $row) {
             $id = (int) $row->produced_good_id;
             $good = $goods->get($id);
-            if ($good) {
-                $costService->attachCost($good, 1.0, true);
-            }
             $sold = round((float) $row->sold_qty, 3);
+            $uncovered = round((float) ($uncoveredByGood[$id] ?? 0), 3);
+            $coverQty = $uncovered > 0 ? $uncovered : 1.0;
+            if ($good) {
+                $costService->attachCost($good, $coverQty, true);
+            }
+            $needsProduce = $uncovered > 0;
             $data[] = [
                 'produced_good_id' => $id,
                 'name' => (string) $row->name,
                 'unit_type' => $good ? $good->unitType() : (string) ($row->unit_type ?? 'kg'),
                 'is_final' => $good ? $good->isFinalProduct() : (bool) ($row->is_final ?? true),
                 'sold_qty' => $sold,
-                'suggested_qty' => $sold,
-                'uncovered_qty' => round((float) ($uncoveredByGood[$id] ?? 0), 3),
+                'suggested_qty' => $uncovered,
+                'uncovered_qty' => $uncovered,
                 'stock_kg' => $good ? round((float) ($good->getAttribute('stock_kg') ?? 0), 3) : 0.0,
-                'stock_sufficient' => $good ? (bool) $good->getAttribute('stock_sufficient') : false,
-                'shortages' => $good ? ($good->getAttribute('shortages') ?? []) : [],
+                'stock_sufficient' => ! $needsProduce || ($good ? (bool) $good->getAttribute('stock_sufficient') : false),
+                'shortages' => $needsProduce && $good ? ($good->getAttribute('shortages') ?? []) : [],
             ];
         }
 
