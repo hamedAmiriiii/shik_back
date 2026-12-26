@@ -314,6 +314,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     // گزارش و لیست‌های سنگین — فقط با توکن ادمین
     Route::prefix('reports')->name('reports.')->middleware('throttle:heavy-read')->group(function () {
         Route::get('/', [\App\Http\Controllers\ReportController::class, 'index']);
+        Route::get('/daily', [\App\Http\Controllers\ReportController::class, 'daily']);
     });
     Route::get('product-all', [ProductController::class, 'getAll'])->middleware('throttle:heavy-read');
     Route::get('category-all', [CategoryController::class, 'getAll'])->middleware('throttle:heavy-read');

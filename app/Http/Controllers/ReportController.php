@@ -84,6 +84,56 @@ class ReportController extends Controller
         return response($reports, 200);
     }
 
+    public function daily(Request $request)
+    {
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+        [$start, $end] = $this->dailyRange($request);
+
+        if ($start->gt($end)) {
+            abort(response()->json(['message' => 'تاریخ شروع باید قبل از تاریخ پایان یا همان روز باشد.'], 422));
+        }
+
+        $dayCount = (int) $start->copy()->startOfDay()->diffInDays($end->copy()->startOfDay()) + 1;
+        if ($dayCount > 366) {
+            abort(response()->json(['message' => 'بازه گزارش روزانه حداکثر ۳۶۶ روز است.'], 422));
+        }
+
+        return response(ShopSalesReportService::salesAndProfitByDay($atelierId, $start, $end), 200);
+    }
+
+    /**
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    private function dailyRange(Request $request): array
+    {
+        $now = Jalalian::now();
+        $defaultStart = (new Jalalian($now->getYear(), $now->getMonth(), 1))->toCarbon()->timezone('Asia/Tehran')->startOfDay();
+        $defaultEnd = Carbon::now('Asia/Tehran')->endOfDay();
+
+        $start = $this->jalaliDay($request->input('start_date'), false) ?? $defaultStart;
+        $end = $this->jalaliDay($request->input('end_date'), true) ?? $defaultEnd;
+
+        return [$start, $end];
+    }
+
+    private function jalaliDay($value, bool $endOfDay): ?Carbon
+    {
+        $raw = trim((string) $value);
+        if ($raw === '') {
+            return null;
+        }
+
+        try {
+            $carbon = Jalalian::fromFormat('Y-m-d', str_replace('/', '-', $raw))
+                ->toCarbon()
+                ->timezone('Asia/Tehran');
+        } catch (\Throwable $e) {
+            abort(response()->json(['message' => 'تاریخ نامعتبر است.'], 422));
+        }
+
+        return $endOfDay ? $carbon->endOfDay() : $carbon->startOfDay();
+    }
+
     /**
      * @param  array<string, float>  $data
      * @return array<string, float>

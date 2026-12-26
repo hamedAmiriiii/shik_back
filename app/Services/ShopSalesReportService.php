@@ -11,6 +11,7 @@ use App\Models\PurchaseItemReturn;
 use App\Models\ReturnedProduct;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Schema;
+use Morilog\Jalali\Jalalian;
 
 class ShopSalesReportService
 {
@@ -662,6 +663,117 @@ class ShopSalesReportService
         $end = $day->copy()->endOfDay();
 
         return self::salesAndProfitForRange($atelierId, $start, $end);
+    }
+
+    /**
+     * فروش و سود به تفکیک روز — همان فرمول گزارش فروش، با یک بار خواندن فاکتورها.
+     *
+     * @return array{
+     *     from_date: string,
+     *     to_date: string,
+     *     from_date_jalali: string,
+     *     to_date_jalali: string,
+     *     total_sales: float,
+     *     total_profit: float,
+     *     daily: array<int, array<string, mixed>>
+     * }
+     */
+    public static function salesAndProfitByDay(int $atelierId, Carbon $startDate, Carbon $endDate): array
+    {
+        $start = $startDate->copy()->setTimezone('Asia/Tehran')->startOfDay();
+        $end = $endDate->copy()->setTimezone('Asia/Tehran')->endOfDay();
+        $startString = $start->format('Y-m-d H:i:s');
+        $endString = $end->format('Y-m-d H:i:s');
+        $dayCount = (int) $start->copy()->startOfDay()->diffInDays($end->copy()->startOfDay()) + 1;
+
+        $weekdays = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنجشنبه', 'جمعه'];
+        $buckets = [];
+        for ($i = 0; $i < $dayCount; $i++) {
+            $day = $start->copy()->addDays($i);
+            $key = $day->format('Y-m-d');
+            $jalali = Jalalian::fromCarbon($day);
+            $buckets[$key] = [
+                'date' => $key,
+                'date_jalali' => $jalali->format('Y-m-d'),
+                'weekday' => $weekdays[$jalali->getDayOfWeek()] ?? '',
+                'sales' => 0.0,
+                'discount_given' => 0.0,
+                'net_purchase' => 0.0,
+                'credit_cost' => 0.0,
+                'profit' => 0.0,
+                'purchases_count' => 0,
+            ];
+        }
+
+        $purchasesQuery = Purchase::with(['purchasedProducts'])
+            ->forAtelier($atelierId);
+
+        if ($start->toDateString() === $end->toDateString()) {
+            $purchasesQuery->whereDate('created_at', $start->toDateString());
+        } else {
+            $purchasesQuery->whereBetween('created_at', [$startString, $endString]);
+        }
+
+        foreach ($purchasesQuery->get() as $purchase) {
+            $invoiceSales = self::invoiceSalesAmount($purchase);
+            if ($invoiceSales <= 0) {
+                continue;
+            }
+
+            $rawCreated = $purchase->getRawOriginal('created_at');
+            $key = Carbon::parse($rawCreated)->setTimezone('Asia/Tehran')->format('Y-m-d');
+            if (! isset($buckets[$key])) {
+                continue;
+            }
+
+            $saleAmount = $invoiceSales;
+            if (! $purchase->isInstallment() && ! $purchase->isDebt()) {
+                $saleAmount = (float) $purchase->total_amount;
+                if ($saleAmount <= 0) {
+                    $saleAmount = $invoiceSales;
+                }
+            }
+
+            $used = (float) $purchase->credit_used;
+            $funded = CustomerCreditExpenseService::returnFundedForPurchase($atelierId, (int) $purchase->id);
+
+            $buckets[$key]['sales'] += $saleAmount;
+            $buckets[$key]['discount_given'] += self::discountGivenForPurchase($purchase);
+            $buckets[$key]['net_purchase'] += $purchase->remainingLinePurchaseCost();
+            $buckets[$key]['credit_cost'] += CustomerCreditExpenseService::loyaltyPortion($used, $funded);
+            $buckets[$key]['purchases_count']++;
+        }
+
+        $daily = [];
+        $totalSales = 0.0;
+        $totalProfit = 0.0;
+        foreach ($buckets as $row) {
+            $sales = round((float) $row['sales'], 2);
+            $profit = round(
+                $sales - (float) $row['discount_given'] - (float) $row['net_purchase'] - (float) $row['credit_cost'],
+                2
+            );
+            $daily[] = [
+                'date' => $row['date'],
+                'date_jalali' => $row['date_jalali'],
+                'weekday' => $row['weekday'],
+                'sales' => $sales,
+                'profit' => $profit,
+                'purchases_count' => (int) $row['purchases_count'],
+            ];
+            $totalSales += $sales;
+            $totalProfit += $profit;
+        }
+
+        return [
+            'from_date' => $start->format('Y-m-d'),
+            'to_date' => $end->format('Y-m-d'),
+            'from_date_jalali' => Jalalian::fromCarbon($start)->format('Y-m-d'),
+            'to_date_jalali' => Jalalian::fromCarbon($end)->format('Y-m-d'),
+            'total_sales' => round($totalSales, 2),
+            'total_profit' => round($totalProfit, 2),
+            'daily' => $daily,
+        ];
     }
 
     /**
