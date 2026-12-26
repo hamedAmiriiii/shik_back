@@ -335,7 +335,7 @@ class ExpenseController extends Controller
         $this->mergeRequestPayload($request, [
             'user_name', 'amount', 'title', 'description', 'type', 'date', 'shop_account_id', 'payment_method', 'cheque', 'cheque_id',
             'payments', 'cash_amount', 'cheque_amount', 'credit_amount', 'beneficiary_id', 'user_shiksho_id',
-            'accounting_account_id', 'vat_mode', 'vat_percent', 'vat_amount', 'items', 'discount_amount', 'settle_delta',
+            'accounting_account_id', 'sync_items_account', 'vat_mode', 'vat_percent', 'vat_amount', 'items', 'discount_amount', 'settle_delta',
         ]);
         $paymentsRaw = $request->input('payments');
         if (is_string($paymentsRaw) && $paymentsRaw !== '') {
@@ -478,8 +478,19 @@ class ExpenseController extends Controller
                 $paymentSource = ($paymentsReplaced || $settleDelta) ? $fields : null;
                 $nextAccountId = $fields['shop_account_id'] ?? null;
                 $previousAccountId = $expense->shop_account_id;
+                $previousAccountingAccountId = (int) ($expense->accounting_account_id ?? 0);
+                $nextAccountingAccountId = array_key_exists('accounting_account_id', $fields)
+                    ? (int) ($fields['accounting_account_id'] ?? 0)
+                    : 0;
+                $shouldSyncItemAccounts = ! $itemsSent
+                    && $this->supportsExpenseItems()
+                    && $nextAccountingAccountId > 0
+                    && (
+                        $nextAccountingAccountId !== $previousAccountingAccountId
+                        || $request->boolean('sync_items_account')
+                    );
                 DocumentPaymentService::unsetPaymentRequestFields($fields);
-                unset($fields['settle_delta'], $fields['items']);
+                unset($fields['settle_delta'], $fields['items'], $fields['sync_items_account']);
                 if ($paymentSource) {
                     AccountingDocumentPoster::reverseExpense($expense);
                 }
@@ -489,6 +500,10 @@ class ExpenseController extends Controller
                     if ($itemRows !== []) {
                         $expense->update(['amount' => $expense->fresh()->itemsSum()]);
                     }
+                } elseif ($shouldSyncItemAccounts) {
+                    $expense->items()->update([
+                        'accounting_account_id' => $nextAccountingAccountId,
+                    ]);
                 }
                 $freshExpense = $expense->fresh(['payments']);
                 $newPayable = PurchaseVatService::payableAmount($freshExpense);
