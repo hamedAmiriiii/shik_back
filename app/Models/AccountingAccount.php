@@ -44,6 +44,15 @@ class AccountingAccount extends Model
 
     public const LINK_TILL = 'till';
 
+    /** کل دارایی جاری در کدینگ پیش‌فرض */
+    public const CODE_CURRENT_ASSETS = '11';
+
+    /** کل دارایی غیرجاری در کدینگ پیش‌فرض */
+    public const CODE_NONCURRENT_ASSETS = '12';
+
+    /** کل سایر درآمدها در کدینگ پیش‌فرض */
+    public const CODE_OTHER_INCOME_KOL = '43';
+
     protected $fillable = [
         'atelier_id',
         'parent_id',
@@ -176,6 +185,54 @@ class AccountingAccount extends Model
     public function natureLabel(): string
     {
         return $this->nature === self::NATURE_CREDIT ? 'بستانکار' : 'بدهکار';
+    }
+
+    public function isTemporary(): bool
+    {
+        return in_array($this->kind, [self::KIND_REVENUE, self::KIND_COGS, self::KIND_EXPENSE], true);
+    }
+
+    /**
+     * آیا این حساب خودش یا یکی از اجدادش کد داده‌شده را دارد.
+     *
+     * @param  \Illuminate\Support\Collection<int, self>|array<int, self>|null  $byId
+     */
+    public function isUnderCode(string $code, $byId = null): bool
+    {
+        $current = $this;
+        $guard = 0;
+        while ($current && $guard++ < 32) {
+            if ((string) $current->code === $code) {
+                return true;
+            }
+            $parentId = $current->parent_id ? (int) $current->parent_id : 0;
+            if ($parentId <= 0) {
+                return false;
+            }
+            if ($byId !== null) {
+                $current = is_array($byId)
+                    ? ($byId[$parentId] ?? $byId[(string) $parentId] ?? null)
+                    : ($byId->get($parentId) ?? $byId->get((string) $parentId));
+            } else {
+                $current = $current->relationLoaded('parent') ? $current->parent : $current->parent()->first();
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * دارایی غیرجاری قابل ثبت به‌عنوان هزینهٔ نوع سرمایه.
+     *
+     * @param  \Illuminate\Support\Collection<int, self>|array<int, self>|null  $byId
+     */
+    public function isCapex($byId = null): bool
+    {
+        if ($this->kind !== self::KIND_ASSET) {
+            return false;
+        }
+
+        return $this->isUnderCode(self::CODE_NONCURRENT_ASSETS, $byId);
     }
 
     /**

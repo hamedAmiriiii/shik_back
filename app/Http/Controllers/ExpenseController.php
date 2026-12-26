@@ -1285,8 +1285,8 @@ class ExpenseController extends Controller
         $code = (string) $account->code;
         $isPurchasePath = $code === '11' || $code === '113' || strpos($code, '113') === 0;
         $isExpenseBranch = $account->kind === AccountingAccount::KIND_EXPENSE
-            || strpos($code, '121') === 0
-            || $code === '12'
+            || $account->isCapex($byId)
+            || $code === AccountingAccount::CODE_NONCURRENT_ASSETS
             || $code === '1'
             || $isPurchasePath;
 
@@ -1318,7 +1318,9 @@ class ExpenseController extends Controller
             $children[] = $childNode;
         }
 
-        $isAssetCapexPath = in_array($code, ['1', '12', '121'], true) || strpos($code, '121') === 0;
+        $isAssetCapexPath = $code === '1'
+            || $code === AccountingAccount::CODE_NONCURRENT_ASSETS
+            || $account->isCapex($byId);
         // شاخهٔ دارایی / خرید کالا فقط وقتی مبلغ دارد؛ درخت هزینه‌ها همیشه کامل است
         if (($isAssetCapexPath || $isPurchasePath) && $account->kind !== AccountingAccount::KIND_EXPENSE) {
             if ($rolledAmount <= 0 && empty($children)) {
@@ -1546,7 +1548,7 @@ class ExpenseController extends Controller
                 $firstAccount = $accountId;
             }
             $account = $accountId > 0 ? AccountingAccount::query()->find($accountId) : null;
-            $capital = $account && strpos((string) $account->code, '121') === 0;
+            $capital = $account && $account->isCapex();
             $hasCapital = $hasCapital || $capital;
             $hasOpex = $hasOpex || ! $capital;
         }

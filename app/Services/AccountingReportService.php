@@ -13,7 +13,7 @@ use RuntimeException;
 
 class AccountingReportService
 {
-    public const PNL_NOTE = 'مبنای دفتر تعهدی است (اقساط و چک روز فروش؛ اعتبار فقط در ۶۱۳). اختلاف جزئی با گزارش POS ممکن است به‌خاطر تخفیف خط یا زمان‌بندی باشد.';
+    public const PNL_NOTE = 'مبنای دفتر تعهدی است (اقساط و چک روز فروش؛ اعتبار وفاداری جدا کم می‌شود). همهٔ حساب‌های درآمد، بها و هزینه در جمع می‌آیند. اختلاف جزئی با گزارش POS ممکن است به‌خاطر تخفیف خط یا زمان‌بندی باشد.';
 
     /**
      * @return array<string, mixed>
@@ -159,14 +159,75 @@ class AccountingReportService
         $toG = self::parseDate($to);
         self::assertRange($fromG, $toG);
 
-        $byCode = self::netByCode($atelierId, $fromG, $toG);
-        $sales = self::creditNet($byCode, ChartOfAccountsSeeder::CODE_REVENUE);
-        $discounts = self::debitNet($byCode, ChartOfAccountsSeeder::CODE_DISCOUNT);
-        $cogs = self::debitNet($byCode, ChartOfAccountsSeeder::CODE_COGS);
-        $opex = self::debitNet($byCode, ChartOfAccountsSeeder::CODE_EXPENSE);
-        $payroll = self::debitNet($byCode, ChartOfAccountsSeeder::CODE_PAYROLL);
-        $loyalty = self::debitNet($byCode, ChartOfAccountsSeeder::CODE_LOYALTY);
-        $otherIncome = self::creditNet($byCode, ChartOfAccountsSeeder::CODE_OTHER_INCOME);
+        $turnover = self::turnoverByAccount($atelierId, $fromG, $toG);
+        $accounts = AccountingAccount::query()->forAtelier($atelierId)->orderBy('code')->get();
+        $byId = $accounts->keyBy('id');
+
+        $sales = 0.0;
+        $discounts = 0.0;
+        $cogs = 0.0;
+        $opex = 0.0;
+        $payroll = 0.0;
+        $loyalty = 0.0;
+        $otherIncome = 0.0;
+        $expenseDetails = [];
+        $incomeDetails = [];
+
+        foreach ($accounts as $account) {
+            $pair = $turnover[(int) $account->id] ?? null;
+            if (! $pair) {
+                continue;
+            }
+
+            if ($account->kind === AccountingAccount::KIND_REVENUE) {
+                if ($account->nature === AccountingAccount::NATURE_DEBIT) {
+                    $amount = round($pair['debit'] - $pair['credit'], 2);
+                    $discounts += $amount;
+                    self::pushPnlDetail($incomeDetails, $account, $amount, 'discount');
+                } elseif (
+                    $account->isUnderCode(AccountingAccount::CODE_OTHER_INCOME_KOL, $byId)
+                    || $account->isUnderCode(ChartOfAccountsSeeder::CODE_OTHER_INCOME, $byId)
+                ) {
+                    $amount = round($pair['credit'] - $pair['debit'], 2);
+                    $otherIncome += $amount;
+                    self::pushPnlDetail($incomeDetails, $account, $amount, 'other_income');
+                } else {
+                    $amount = round($pair['credit'] - $pair['debit'], 2);
+                    $sales += $amount;
+                    self::pushPnlDetail($incomeDetails, $account, $amount, 'sales');
+                }
+                continue;
+            }
+
+            if ($account->kind === AccountingAccount::KIND_COGS) {
+                $amount = round($pair['debit'] - $pair['credit'], 2);
+                $cogs += $amount;
+                self::pushPnlDetail($expenseDetails, $account, $amount, 'cogs');
+                continue;
+            }
+
+            if ($account->kind === AccountingAccount::KIND_EXPENSE) {
+                $amount = round($pair['debit'] - $pair['credit'], 2);
+                if ($account->isUnderCode(ChartOfAccountsSeeder::CODE_LOYALTY, $byId)) {
+                    $loyalty += $amount;
+                    self::pushPnlDetail($expenseDetails, $account, $amount, 'loyalty');
+                } elseif ($account->isUnderCode(ChartOfAccountsSeeder::CODE_PAYROLL, $byId)) {
+                    $payroll += $amount;
+                    self::pushPnlDetail($expenseDetails, $account, $amount, 'payroll');
+                } else {
+                    $opex += $amount;
+                    self::pushPnlDetail($expenseDetails, $account, $amount, 'operating_expense');
+                }
+            }
+        }
+
+        $sales = round($sales, 2);
+        $discounts = round($discounts, 2);
+        $cogs = round($cogs, 2);
+        $opex = round($opex, 2);
+        $payroll = round($payroll, 2);
+        $loyalty = round($loyalty, 2);
+        $otherIncome = round($otherIncome, 2);
         $gross = round($sales - $discounts - $cogs, 2);
         $net = round($gross - $opex - $payroll - $loyalty + $otherIncome, 2);
 
@@ -182,7 +243,42 @@ class AccountingReportService
             'loyalty' => $loyalty,
             'other_income' => $otherIncome,
             'net_profit' => $net,
+            'income_details' => $incomeDetails,
+            'expense_details' => $expenseDetails,
             'note' => self::PNL_NOTE,
+        ];
+    }
+
+    /**
+     * گردش حساب‌ها تا تاریخ مشخص؛ برای بستن ماندهٔ حساب‌های موقت.
+     *
+     * @return array<int, array{debit: float, credit: float}>
+     */
+    public static function accountTurnover(int $atelierId, ?string $from, ?string $to, ?int $onlyAccountId = null): array
+    {
+        return self::turnoverByAccount($atelierId, $from, $to, $onlyAccountId);
+    }
+
+    public static function signedAccountBalance(string $nature, float $debit, float $credit): float
+    {
+        return self::signedBalance($nature, $debit, $credit);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $rows
+     */
+    protected static function pushPnlDetail(array &$rows, AccountingAccount $account, float $amount, string $bucket): void
+    {
+        if (abs($amount) < 0.01) {
+            return;
+        }
+
+        $rows[] = [
+            'account_id' => (int) $account->id,
+            'code' => (string) $account->code,
+            'name' => (string) $account->name,
+            'bucket' => $bucket,
+            'amount' => round($amount, 2),
         ];
     }
 

@@ -55,7 +55,7 @@ class AccountingAccountController extends Controller
 
         return response([
             'data' => $rows->map(function (AccountingAccount $account) {
-                $bucket = strpos((string) $account->code, '121') === 0 ? 'capex' : 'opex';
+                $bucket = $account->isCapex() ? 'capex' : 'opex';
 
                 return [
                     'id' => $account->id,

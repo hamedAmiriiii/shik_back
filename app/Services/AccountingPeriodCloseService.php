@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\AccountingAccount;
 use App\Models\AccountingVoucher;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -291,7 +292,7 @@ class AccountingPeriodCloseService
 
         $trial = AccountingReportService::trialBalance($atelierId, $periodFromJ, $asOfJ);
         $pnl = AccountingReportService::profitLoss($atelierId, $periodFromJ, $asOfJ);
-        $lines = self::buildLines($atelierId, $pnl);
+        $lines = self::buildLines($atelierId, $asOfG);
         $net = (float) $pnl['net_profit'];
 
         $steps = [];
@@ -431,8 +432,7 @@ class AccountingPeriodCloseService
             throw new RuntimeException($failed !== [] ? implode(' — ', $failed) : 'شرایط بستن دوره برقرار نیست.');
         }
 
-        $pnl = $preview['profit_loss'];
-        $lines = self::buildLines($atelierId, $pnl);
+        $lines = self::buildLines($atelierId, $resolved['as_of_gregorian']);
         if (count($lines) < 2) {
             throw new RuntimeException('سند بستن باید حداقل دو آرتیکل داشته باشد.');
         }
@@ -547,30 +547,39 @@ class AccountingPeriodCloseService
     }
 
     /**
-     * @param  array<string, mixed>  $pnl
+     * مانده همهٔ حساب‌های موقت تا تاریخ بستن صفر می‌شود و خالص به سود انباشته می‌رود.
+     *
      * @return array<int, array<string, mixed>>
      */
-    protected static function buildLines(int $atelierId, array $pnl): array
+    protected static function buildLines(int $atelierId, string $asOfG): array
     {
-        $revenueId = AccountingLedger::mapped($atelierId, 'purchase.revenue');
-        $otherId = AccountingLedger::mapped($atelierId, 'income.other_income');
-        $discountId = AccountingLedger::mapped($atelierId, 'purchase.discount');
-        $cogsId = AccountingLedger::mapped($atelierId, 'purchase.cogs');
-        $opexId = AccountingLedger::mapped($atelierId, 'expense.debit_opex');
-        $payrollId = AccountingLedger::mapped($atelierId, 'expense.debit_payroll');
-        $loyaltyId = AccountingLedger::mapped($atelierId, 'purchase.loyalty');
         $retainedId = AccountingLedger::mapped($atelierId, 'year_close.retained');
+        $turnover = AccountingReportService::accountTurnover($atelierId, null, $asOfG);
+        $accounts = AccountingAccount::query()
+            ->forAtelier($atelierId)
+            ->orderBy('code')
+            ->get();
 
         $lines = [];
         $toRetained = 0.0;
 
-        $toRetained += self::closeCreditNature($lines, $revenueId, (float) $pnl['sales'], 'بستن درآمد فروش');
-        $toRetained += self::closeCreditNature($lines, $otherId, (float) $pnl['other_income'], 'بستن سایر درآمد');
-        $toRetained += self::closeDebitNature($lines, $discountId, (float) $pnl['discounts'], 'بستن تخفیفات');
-        $toRetained += self::closeDebitNature($lines, $cogsId, (float) $pnl['cogs'], 'بستن بهای تمام‌شده');
-        $toRetained += self::closeDebitNature($lines, $opexId, (float) $pnl['operating_expense'], 'بستن هزینه جاری');
-        $toRetained += self::closeDebitNature($lines, $payrollId, (float) $pnl['payroll'], 'بستن حقوق');
-        $toRetained += self::closeDebitNature($lines, $loyaltyId, (float) $pnl['loyalty'], 'بستن اعتبار وفاداری');
+        foreach ($accounts as $account) {
+            if (! $account->isTemporary()) {
+                continue;
+            }
+            $pair = $turnover[(int) $account->id] ?? ['debit' => 0.0, 'credit' => 0.0];
+            $signed = AccountingReportService::signedAccountBalance(
+                (string) $account->nature,
+                (float) $pair['debit'],
+                (float) $pair['credit']
+            );
+            $label = 'بستن '.$account->code.' '.$account->name;
+            if ($account->nature === AccountingAccount::NATURE_CREDIT) {
+                $toRetained += self::closeCreditNature($lines, (int) $account->id, $signed, $label);
+            } else {
+                $toRetained += self::closeDebitNature($lines, (int) $account->id, $signed, $label);
+            }
+        }
 
         $toRetained = round($toRetained, 2);
         if ($toRetained > 0.009) {

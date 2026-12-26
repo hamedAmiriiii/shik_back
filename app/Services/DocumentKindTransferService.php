@@ -276,11 +276,10 @@ class DocumentKindTransferService
 
         $sort = 0;
         foreach ($items as $item) {
-            $code = '';
-            if ($item->accounting_account_id) {
-                $code = (string) AccountingAccount::query()->where('id', $item->accounting_account_id)->value('code');
-            }
-            $capital = strpos($code, '121') === 0 || $headerCapital;
+            $account = $item->accounting_account_id
+                ? AccountingAccount::query()->find($item->accounting_account_id)
+                : null;
+            $capital = ($account && $account->isCapex()) || $headerCapital;
             InvoiceItem::create([
                 'invoice_id' => $invoice->id,
                 'title' => $item->title,

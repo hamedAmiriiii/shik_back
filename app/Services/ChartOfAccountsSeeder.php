@@ -157,10 +157,11 @@ class ChartOfAccountsSeeder
             ->orderBy('code')
             ->get();
 
+        $byId = $rows->keyBy('id');
         $parentIds = $rows->pluck('parent_id')->filter()->map(fn ($id) => (int) $id)->unique()->all();
 
         return $rows
-            ->filter(function (AccountingAccount $account) use ($parentIds) {
+            ->filter(function (AccountingAccount $account) use ($parentIds, $byId) {
                 if (in_array((int) $account->id, $parentIds, true)) {
                     return false;
                 }
@@ -176,7 +177,7 @@ class ChartOfAccountsSeeder
                     return true;
                 }
 
-                return strpos((string) $account->code, '121') === 0;
+                return $account->isCapex($byId);
             })
             ->values();
     }

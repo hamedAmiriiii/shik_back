@@ -703,7 +703,7 @@ class AccountingDocumentPoster
                     || $code === ChartOfAccountsSeeder::CODE_INV_CATALOG
                     || trim((string) $account->name) === 'خرید کالا') {
                     // fallback
-                } elseif ($account->kind === AccountingAccount::KIND_EXPENSE || strpos($code, '121') === 0) {
+                } elseif ($account->kind === AccountingAccount::KIND_EXPENSE || $account->isCapex()) {
                     return (int) $account->id;
                 }
             }
