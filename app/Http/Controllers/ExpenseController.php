@@ -876,6 +876,25 @@ class ExpenseController extends Controller
             $directCount[$purchaseAccountId] = ($directCount[$purchaseAccountId] ?? 0) + 1;
         }
 
+        // مصرف اعتبار وفاداری فقط روی ۶۱۳ دیده می‌شود و وارد جمع هزینه‌ها و والدها نمی‌شود.
+        $loyaltyAccount = $byCode->get(ChartOfAccountsSeeder::CODE_LOYALTY);
+        $loyaltyAccountId = $loyaltyAccount ? (int) $loyaltyAccount->id : 0;
+        $loyaltyExpenses = collect();
+        $loyaltyAmount = 0.0;
+        $loyaltyCount = 0;
+        if ($loyaltyAccountId > 0 && CustomerCreditExpenseService::supports()) {
+            $loyaltyQuery = Expense::where('atelier_id', $atelierId)
+                ->where('credit_source', CustomerCreditExpenseService::SOURCE_LOYALTY)
+                ->where('amount', '>=', 0.01);
+            $this->applyExpenseDateFilter($loyaltyQuery, $request);
+            $loyaltyExpenses = $loyaltyQuery->orderBy('date', 'desc')->orderBy('id', 'desc')->get();
+            foreach ($loyaltyExpenses as $loyaltyExpense) {
+                $loyaltyAmount += (float) $loyaltyExpense->amount;
+                $loyaltyCount++;
+            }
+            $loyaltyAmount = round($loyaltyAmount, 2);
+        }
+
         $childrenMap = [];
         foreach ($accounts as $account) {
             $parentId = $account->parent_id ? (int) $account->parent_id : 0;
@@ -980,6 +999,26 @@ class ExpenseController extends Controller
                 ],
             ];
         }
+        if ($loyaltyAccountId > 0 && $selectedAccountId === $loyaltyAccountId) {
+            $loyaltyAccountRow = $byId[$loyaltyAccountId] ?? $loyaltyAccount;
+            foreach ($loyaltyExpenses as $loyaltyExpense) {
+                $items[] = [
+                    'id' => (int) $loyaltyExpense->id,
+                    'source' => 'expense',
+                    'title' => $loyaltyExpense->title,
+                    'amount' => (float) $loyaltyExpense->amount,
+                    'type' => $loyaltyExpense->type,
+                    'date' => $loyaltyExpense->date,
+                    'user_name' => $loyaltyExpense->user_name,
+                    'accounting_account_id' => $loyaltyAccountId,
+                    'accounting_account' => $loyaltyAccountRow ? [
+                        'id' => (int) $loyaltyAccountRow->id,
+                        'code' => $loyaltyAccountRow->code,
+                        'name' => $loyaltyAccountRow->name,
+                    ] : null,
+                ];
+            }
+        }
 
         usort($items, function (array $a, array $b) {
             $dateCmp = strcmp((string) ($b['date'] ?? ''), (string) ($a['date'] ?? ''));
@@ -1014,6 +1053,14 @@ class ExpenseController extends Controller
                 $tree[] = $node;
             }
         }
+        if ($loyaltyAccountId > 0) {
+            $tree = $this->applyInformationalLoyaltyToTree(
+                $tree,
+                $loyaltyAccountId,
+                $loyaltyAmount,
+                $loyaltyCount
+            );
+        }
 
         $totalAmount = array_sum($directAmount);
         $totalCount = array_sum($directCount);
@@ -1033,6 +1080,10 @@ class ExpenseController extends Controller
                     array_keys($selectedDescendantIds)
                 )),
             ];
+            if ($selectedAccountId === $loyaltyAccountId) {
+                $selectedAccount['amount'] = $loyaltyAmount;
+                $selectedAccount['count'] = $loyaltyCount;
+            }
         }
 
         return response([
@@ -1293,6 +1344,36 @@ class ExpenseController extends Controller
             'direct_count' => (int) ($directCount[$id] ?? 0),
             'children' => $children,
         ];
+    }
+
+    /**
+     * مبلغ ۶۱۳ را فقط روی همان گره می‌گذارد تا جمع والد و جمع کل عوض نشود.
+     *
+     * @param  array<int, array<string, mixed>>  $nodes
+     * @return array<int, array<string, mixed>>
+     */
+    protected function applyInformationalLoyaltyToTree(array $nodes, int $accountId, float $amount, int $count): array
+    {
+        foreach ($nodes as $index => $node) {
+            if ((int) ($node['id'] ?? 0) === $accountId) {
+                $nodes[$index]['amount'] = $amount;
+                $nodes[$index]['count'] = $count;
+                $nodes[$index]['direct_amount'] = $amount;
+                $nodes[$index]['direct_count'] = $count;
+                $nodes[$index]['outside_total'] = true;
+                $nodes[$index]['note'] = 'مصرف اعتبار وفاداری؛ جدا از جمع هزینه‌ها و قبلاً از سود فروش کم شده. تخفیف فاکتور در گزارش فروش است. برای دیدن خریدها روی همین ردیف بزنید.';
+            }
+            if (! empty($node['children']) && is_array($node['children'])) {
+                $nodes[$index]['children'] = $this->applyInformationalLoyaltyToTree(
+                    $node['children'],
+                    $accountId,
+                    $amount,
+                    $count
+                );
+            }
+        }
+
+        return $nodes;
     }
 
     protected function supportsExpenseItems(): bool
