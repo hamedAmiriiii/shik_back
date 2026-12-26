@@ -462,11 +462,12 @@ class ProducedGoodController extends Controller
             $good = $goods->get($id);
             $sold = round((float) $row->sold_qty, 3);
             $uncovered = round((float) ($uncoveredByGood[$id] ?? 0), 3);
-            $coverQty = $uncovered > 0 ? $uncovered : 1.0;
-            if ($good) {
-                $costService->attachCost($good, $coverQty, true);
+            if ($sold <= 0 || $uncovered <= 0) {
+                continue;
             }
-            $needsProduce = $uncovered > 0;
+            if ($good) {
+                $costService->attachCost($good, $uncovered, true);
+            }
             $data[] = [
                 'produced_good_id' => $id,
                 'name' => (string) $row->name,
@@ -476,8 +477,8 @@ class ProducedGoodController extends Controller
                 'suggested_qty' => $uncovered,
                 'uncovered_qty' => $uncovered,
                 'stock_kg' => $good ? round((float) ($good->getAttribute('stock_kg') ?? 0), 3) : 0.0,
-                'stock_sufficient' => ! $needsProduce || ($good ? (bool) $good->getAttribute('stock_sufficient') : false),
-                'shortages' => $needsProduce && $good ? ($good->getAttribute('shortages') ?? []) : [],
+                'stock_sufficient' => $good ? (bool) $good->getAttribute('stock_sufficient') : false,
+                'shortages' => $good ? ($good->getAttribute('shortages') ?? []) : [],
             ];
         }
 
