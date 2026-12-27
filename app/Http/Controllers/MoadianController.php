@@ -10,6 +10,7 @@ use App\Services\Moadian\MoadianConfigException;
 use App\Services\Moadian\MoadianCrypto;
 use App\Services\Moadian\MoadianDocumentService;
 use App\Services\Moadian\MoadianRunner;
+use App\Services\Moadian\MoadianStuffCatalog;
 use App\Services\ShopFeatureFlags;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -107,15 +108,18 @@ class MoadianController extends Controller
             unset($fields['private_key']);
             if ($key !== '') {
                 if (MoadianCrypto::publicKeyFromPrivate(MoadianCrypto::normalizePrivateKeyPem($key)) === null) {
-                    return response()->json(['message' => 'کلید خصوصی معتبر نیست.'], 422);
+                    return response()->json(['message' => MoadianCrypto::privateKeyRejectionMessage($key)], 422);
                 }
                 $settings->private_key = $key;
+                if (Schema::hasColumn('moadian_shop_settings', 'csr')) {
+                    $settings->csr = null;
+                }
             }
         }
         if (array_key_exists('certificate', $fields)) {
             $cert = trim((string) $fields['certificate']);
             if ($cert !== '' && ! $this->certificateInfo($cert)) {
-                return response()->json(['message' => 'گواهی امضا معتبر نیست (فایل PEM یا متن base64 گواهی را وارد کنید).'], 422);
+                return response()->json(['message' => MoadianCrypto::certificateRejectionMessage($cert)], 422);
             }
             $fields['certificate'] = $cert !== '' ? $cert : null;
         }
@@ -164,6 +168,9 @@ class MoadianController extends Controller
         $settings->atelier_id = $atelierId;
         $settings->private_key = $generated['private_key'];
         $settings->certificate = null;
+        if (Schema::hasColumn('moadian_shop_settings', 'csr')) {
+            $settings->csr = $generated['csr'];
+        }
         $settings->last_verified_at = null;
         $settings->save();
 
@@ -316,6 +323,26 @@ class MoadianController extends Controller
         ], 200);
     }
 
+    /** GET /api/accounting/moadian/stuff-ids/lookup?sstid= */
+    public function lookupStuffId(Request $request, MoadianStuffCatalog $catalog)
+    {
+        $this->readAtelier($request);
+        $sstid = MoadianStuffCatalog::digits((string) $request->query('sstid', ''));
+        if (! preg_match('/^\d{13}$/', $sstid)) {
+            return response()->json(['message' => 'شناسه کالا/خدمت باید ۱۳ رقم باشد.'], 422);
+        }
+
+        try {
+            $row = $catalog->lookup($sstid);
+        } catch (\RuntimeException $e) {
+            $status = str_contains($e->getMessage(), 'پیدا نشد') ? 404 : 422;
+
+            return response()->json(['message' => $e->getMessage()], $status);
+        }
+
+        return response(['data' => $row], 200);
+    }
+
     /** GET /api/accounting/moadian/stuff-ids */
     public function stuffIds(Request $request)
     {
@@ -440,7 +467,7 @@ class MoadianController extends Controller
                     ->where(fn ($q) => $q->where('atelier_id', $atelierId))
                     ->ignore($ignoreId),
             ],
-            'title' => 'required|string|max:200',
+            'title' => 'required|string|max:1000',
             'vat_rate' => 'required|numeric|min:0|max:100',
             'other_tax_rate' => 'nullable|numeric|min:0|max:100',
             'other_tax_subject' => 'nullable|string|max:200',
@@ -472,6 +499,7 @@ class MoadianController extends Controller
             'memory_id' => $settings->memory_id,
             'has_private_key' => $settings->hasPrivateKey(),
             'public_key' => $publicKey,
+            'csr' => Schema::hasColumn('moadian_shop_settings', 'csr') ? (trim((string) $settings->csr) ?: null) : null,
             'certificate' => $certificate !== '' ? $certificate : null,
             'certificate_info' => $certificate !== '' ? $this->certificateInfo($certificate) : null,
             'tsp_provider' => $settings->tsp_provider,

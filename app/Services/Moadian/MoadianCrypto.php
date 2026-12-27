@@ -44,8 +44,98 @@ class MoadianCrypto
             return $key;
         }
         $body = preg_replace('/\s+/', '', $key);
+        $pkcs8 = "-----BEGIN PRIVATE KEY-----\n".chunk_split($body, 64, "\n").'-----END PRIVATE KEY-----';
+        if (@openssl_pkey_get_private($pkcs8) !== false) {
+            return $pkcs8;
+        }
+        $pkcs1 = "-----BEGIN RSA PRIVATE KEY-----\n".chunk_split($body, 64, "\n").'-----END RSA PRIVATE KEY-----';
+        if (@openssl_pkey_get_private($pkcs1) !== false) {
+            return $pkcs1;
+        }
 
-        return "-----BEGIN PRIVATE KEY-----\n".chunk_split($body, 64, "\n").'-----END PRIVATE KEY-----';
+        return $pkcs8;
+    }
+
+    public static function privateKeyRejectionMessage(string $value): string
+    {
+        $kind = self::materialKind($value);
+        if ($kind === 'csr') {
+            return 'این متن درخواست گواهی (CSR) است و کلید خصوصی نیست. کلید خصوصی روی سرور مانده است؛ این کادر را خالی بگذارید. گواهی صادرشده را در کادر «گواهی امضا» وارد کنید.';
+        }
+        if ($kind === 'public') {
+            return 'این کلید عمومی است و کلید خصوصی نیست. کلید عمومی را در کارپوشهٔ سامانه مؤدیان ثبت کنید و این کادر را خالی بگذارید.';
+        }
+        if ($kind === 'certificate') {
+            return 'این گواهی امضا است. آن را در کادر «گواهی امضا» وارد کنید و کادر کلید خصوصی را خالی بگذارید.';
+        }
+
+        return 'کلید خصوصی معتبر نیست. اگر کلید را همین صفحه ساخته، این کادر را خالی بگذارید؛ CSR و کلید عمومی کلید خصوصی نیستند.';
+    }
+
+    public static function certificateRejectionMessage(string $value): string
+    {
+        $kind = self::materialKind($value);
+        if ($kind === 'csr') {
+            return 'این متن درخواست گواهی (CSR) است. گواهی امضای صادرشده را وارد کنید، نه CSR را.';
+        }
+        if ($kind === 'public') {
+            return 'این کلید عمومی است. گواهی امضای صادرشده را وارد کنید.';
+        }
+        if ($kind === 'private') {
+            return 'این کلید خصوصی است. گواهی امضای صادرشده را در این کادر وارد کنید.';
+        }
+
+        return 'گواهی امضا معتبر نیست (فایل PEM یا متن base64 گواهی را وارد کنید).';
+    }
+
+    /** @return 'private'|'public'|'csr'|'certificate'|'unknown' */
+    public static function materialKind(string $value): string
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return 'unknown';
+        }
+        if (stripos($value, 'BEGIN CERTIFICATE REQUEST') !== false || self::csrSubject($value) !== null) {
+            return 'csr';
+        }
+        if ((stripos($value, 'BEGIN CERTIFICATE') !== false && stripos($value, 'BEGIN CERTIFICATE REQUEST') === false) || self::certificateParsed($value)) {
+            return 'certificate';
+        }
+        try {
+            $private = self::normalizePrivateKeyPem($value);
+            if (@openssl_pkey_get_private($private) !== false) {
+                return 'private';
+            }
+        } catch (\Throwable $e) {
+            // ادامه برای تشخیص کلید عمومی
+        }
+        if (@openssl_pkey_get_public(self::normalizePublicKeyPem($value)) !== false) {
+            return 'public';
+        }
+
+        return 'unknown';
+    }
+
+    private static function csrSubject(string $value): ?array
+    {
+        $pem = stripos($value, 'BEGIN CERTIFICATE REQUEST') !== false
+            ? $value
+            : "-----BEGIN CERTIFICATE REQUEST-----\n".chunk_split(preg_replace('/\s+/', '', $value) ?: '', 64, "\n").'-----END CERTIFICATE REQUEST-----';
+        $subject = @openssl_csr_get_subject($pem);
+
+        return is_array($subject) ? $subject : null;
+    }
+
+    private static function certificateParsed(string $value): bool
+    {
+        if (stripos($value, 'BEGIN CERTIFICATE REQUEST') !== false) {
+            return false;
+        }
+        $pem = stripos($value, 'BEGIN CERTIFICATE') !== false
+            ? $value
+            : "-----BEGIN CERTIFICATE-----\n".chunk_split(preg_replace('/\s+/', '', $value) ?: '', 64, "\n").'-----END CERTIFICATE-----';
+
+        return is_array(@openssl_x509_parse($pem));
     }
 
     public static function normalizePublicKeyPem(string $key): string

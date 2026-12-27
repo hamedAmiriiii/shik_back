@@ -22,6 +22,7 @@ class MoadianShopSetting extends Model
         'connection_mode',
         'memory_id',
         'private_key',
+        'csr',
         'certificate',
         'tsp_provider',
         'tsp_credentials',

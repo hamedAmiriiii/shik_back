@@ -123,6 +123,7 @@ interface MoadianGateway
 | `connection_mode` | `self_tsp\|tsp` | |
 | `memory_id` | string | شناسهٔ یکتای حافظهٔ مالیاتی |
 | `private_key` | text، رمزشده (`Crypt`) | فقط `self_tsp`؛ هرگز به فرانت برنگردد |
+| `csr` | text nullable | CSR ساخته‌شده برای نمایش دوباره؛ کلید خصوصی نیست |
 | `certificate` | text nullable | اشخاص حقوقی |
 | `tsp_provider`، `tsp_credentials` | رمزشده | فقط `tsp` |
 | `price_includes_vat` | bool | پیش‌فرض true |
@@ -136,7 +137,8 @@ interface MoadianGateway
 
 ### ۴-۲. شناسهٔ کالا
 
-- `moadian_stuff_ids` (سراسری، کش `GET_SERVICE_STUFF_LIST`): `sstid` (۱۳ رقم)، `title`، `vat_rate`، فیلدهای عوارض/سایر مالیات طبق سند، `synced_at`.
+- `moadian_stuff_ids` (برای هر فروشگاه): `sstid` (۱۳ رقم)، `title`، `vat_rate`، فیلدهای عوارض/سایر مالیات طبق سند.
+- استعلام عنوان و نرخ: `GET /api/accounting/moadian/stuff-ids/lookup?sstid=` از فهرست مهمان `stuffid.tax.gov.ir` (`GetInformationWithIDFilter`). نرخ عوارض و کد واحد در خروجی رسمی این جستجو نیست و دستی می‌ماند. `GET_SERVICE_STUFF_LIST` فعلاً فهرست سراسری قابل اتکا برنمی‌گرداند.
 - `products.moadian_sstid` nullable (+ ایندکس). همین برای `produced_goods` و `raw_materials` اگر فروخته می‌شوند.
 - `products.moadian_unit_code` nullable؛ پیش‌فرض از `unit_type`.
 - اختیاری: `categories.moadian_sstid` به‌عنوان پیش‌فرض کالاهای آن دسته (تخصیص گروهی).
@@ -309,6 +311,7 @@ draft ──► queued ──► sent(PENDING) ──► success
 |----|---------|
 | تنظیمات ← «سامانه مؤدیان» | روشن/خاموش، محیط، روش اتصال، شناسهٔ حافظه، تولید کلید و نمایش کلید عمومی برای ثبت در کارپوشه، «قیمت‌ها شامل مالیات است»، نوع پیش‌فرض صورتحساب، دکمهٔ «تست اتصال» (`GET_FISCAL_INFORMATION`)، هشدار نبود کد اقتصادی |
 | ثبت/ویرایش کالا | فیلد شناسهٔ کالا با جستجو در فهرست سامانه + نمایش نرخ مالیات |
+| شناسه کالا/خدمت در `/admin/accounting/moadian` | با وارد کردن شناسهٔ ۱۳ رقمی، عنوان و نرخ مالیات از فهرست رسمی پر می‌شود |
 | کالاها | فیلتر «بدون شناسهٔ کالا»، تخصیص گروهی (بر اساس دسته) |
 | لیست فروش | نشان وضعیت مؤدیان روی هر فاکتور |
 | جزئیات فاکتور | شمارهٔ مالیاتی، تاریخچهٔ سندها (اصلی ← برگشت ← …)، خطاها، «ارسال مجدد» |

@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS `moadian_shop_settings` (
   `connection_mode` VARCHAR(20) NOT NULL DEFAULT 'self_tsp',
   `memory_id` VARCHAR(20) NULL,
   `private_key` TEXT NULL,
+  `csr` TEXT NULL,
   `certificate` TEXT NULL,
   `tsp_provider` VARCHAR(100) NULL,
   `tsp_credentials` TEXT NULL,
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS `moadian_stuff_ids` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `atelier_id` BIGINT UNSIGNED NOT NULL,
   `sstid` VARCHAR(13) NOT NULL,
-  `title` VARCHAR(200) NOT NULL,
+  `title` VARCHAR(1000) NOT NULL,
   `vat_rate` DECIMAL(5, 2) NOT NULL DEFAULT 0,
   `other_tax_rate` DECIMAL(5, 2) NOT NULL DEFAULT 0,
   `other_tax_subject` VARCHAR(200) NULL,
@@ -172,3 +173,8 @@ CREATE TABLE IF NOT EXISTS `moadian_api_logs` (
   KEY `moadian_api_logs_atelier_id_index` (`atelier_id`),
   KEY `moadian_api_logs_created_at_index` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- اگر جدول شناسه از قبل با عنوان ۲۰۰ نویسه‌ای ساخته شده:
+-- ALTER TABLE `moadian_stuff_ids` MODIFY COLUMN `title` VARCHAR(1000) NOT NULL;
+-- اگر جدول تنظیمات مؤدیان ستون CSR ندارد:
+-- ALTER TABLE `moadian_shop_settings` ADD COLUMN `csr` TEXT NULL AFTER `private_key`;

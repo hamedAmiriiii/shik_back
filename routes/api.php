@@ -601,6 +601,7 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
         Route::post('documents/retry-failed', [\App\Http\Controllers\MoadianController::class, 'retryFailed']);
         Route::get('documents/{id}', [\App\Http\Controllers\MoadianController::class, 'showDocument'])->where('id', '[0-9]+');
         Route::post('documents/{id}/retry', [\App\Http\Controllers\MoadianController::class, 'retryDocument'])->where('id', '[0-9]+');
+        Route::get('stuff-ids/lookup', [\App\Http\Controllers\MoadianController::class, 'lookupStuffId']);
         Route::get('stuff-ids', [\App\Http\Controllers\MoadianController::class, 'stuffIds']);
         Route::post('stuff-ids', [\App\Http\Controllers\MoadianController::class, 'storeStuffId']);
         Route::put('stuff-ids/{id}', [\App\Http\Controllers\MoadianController::class, 'updateStuffId'])->where('id', '[0-9]+');

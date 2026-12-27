@@ -21,6 +21,7 @@ return new class extends Migration
                 $table->string('connection_mode', 20)->default('self_tsp');
                 $table->string('memory_id', 20)->nullable();
                 $table->text('private_key')->nullable();
+                $table->text('csr')->nullable();
                 $table->text('certificate')->nullable();
                 $table->string('tsp_provider', 100)->nullable();
                 $table->text('tsp_credentials')->nullable();
@@ -48,7 +49,7 @@ return new class extends Migration
                 $table->id();
                 $table->unsignedBigInteger('atelier_id')->index();
                 $table->string('sstid', 13);
-                $table->string('title', 200);
+                $table->string('title', 1000);
                 $table->decimal('vat_rate', 5, 2)->default(0);
                 $table->decimal('other_tax_rate', 5, 2)->default(0);
                 $table->string('other_tax_subject', 200)->nullable();
