@@ -4,7 +4,8 @@
 مرحلهٔ بعد را شروع نکنید تا همهٔ تیک‌های «معیار اتمام» مرحلهٔ جاری خورده باشد.
 
 **مرجع اصول ایران + مالیات (همهٔ امور حسابداری فروشگاه):** [`docs/iran-accounting-tax-principles.md`](iran-accounting-tax-principles.md)  
-سند فرانت (API و UI): [`docs/accounting-frontend.md`](accounting-frontend.md) — بعد از هر مرحله پر می‌شود.
+سند فرانت (API و UI): [`docs/accounting-frontend.md`](accounting-frontend.md) — بعد از هر مرحله پر می‌شود.  
+مدارک اداره مالیات (روزنامه، دفاتر الکترونیکی، گزارش فصلی): [`tax-compliance-roadmap.md`](tax-compliance-roadmap.md)
 
 وضعیت‌ها: `شروع‌نشده` | `در حال انجام` | `تمام`
 

@@ -138,6 +138,71 @@ class AccountingReportController extends Controller
         return response(['data' => $data], 200);
     }
 
+    /**
+     * دفتر روزنامه.
+     * GET /api/accounting/journal?from=&to=&page=&per_page=&export=1
+     */
+    public function journal(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if ($fail = $this->tablesGuard()) {
+            return $fail;
+        }
+
+        try {
+            $data = AccountingReportService::journal(
+                $atelierId,
+                $request->input('from'),
+                $request->input('to'),
+                (int) $request->input('page', 1),
+                (int) $request->input('per_page', 50),
+                $request->boolean('export')
+            );
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response(['data' => $data], 200);
+    }
+
+    /**
+     * پیش‌نمایش فایل دفاتر تجاری الکترونیکی.
+     * GET /api/accounting/electronic-ledger?from=&to=
+     */
+    public function electronicLedger(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if ($fail = $this->tablesGuard()) {
+            return $fail;
+        }
+
+        try {
+            $data = \App\Services\AccountingElectronicLedgerService::preview(
+                $atelierId,
+                $request->input('from'),
+                $request->input('to')
+            );
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        return response(['data' => $data], 200);
+    }
+
+    /**
+     * چک‌لیست آمادگی مدارک مالیاتی.
+     * GET /api/accounting/tax-readiness
+     */
+    public function taxReadiness(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if ($fail = $this->tablesGuard()) {
+            return $fail;
+        }
+
+        return response(['data' => \App\Services\AccountingTaxReadinessService::report($atelierId)], 200);
+    }
+
     protected function tablesGuard()
     {
         if (! AccountingVoucher::tablesReady() || ! \App\Models\AccountingAccount::tableReady()) {

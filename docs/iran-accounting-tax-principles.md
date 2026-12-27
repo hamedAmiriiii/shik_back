@@ -12,6 +12,7 @@
 | **همین فایل** | اصول ایران + مالیات + تصمیم محصول |
 | `accounting-coding-roadmap.md` | نقشه پیاده‌سازی کدینگ و مراحل فنی |
 | `accounting-frontend.md` | قرارداد API/UI حسابداری |
+| `tax-compliance-roadmap.md` | برنامهٔ سه‌مرحله‌ای مدارک اداره مالیات |
 | `docs/sales-accounting-full-guide.md` | بازپیاده‌سازی عملیاتی فروش+حسابداری |
 
 ---

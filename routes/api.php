@@ -581,6 +581,9 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
 
     Route::get('accounting/trial-balance', [\App\Http\Controllers\AccountingReportController::class, 'trialBalance']);
     Route::get('accounting/ledger', [\App\Http\Controllers\AccountingReportController::class, 'ledger']);
+    Route::get('accounting/journal', [\App\Http\Controllers\AccountingReportController::class, 'journal']);
+    Route::get('accounting/electronic-ledger', [\App\Http\Controllers\AccountingReportController::class, 'electronicLedger']);
+    Route::get('accounting/tax-readiness', [\App\Http\Controllers\AccountingReportController::class, 'taxReadiness']);
     Route::get('accounting/profit-loss', [\App\Http\Controllers\AccountingReportController::class, 'profitLoss']);
     Route::get('accounting/balance-sheet', [\App\Http\Controllers\AccountingReportController::class, 'balanceSheet']);
     Route::get('accounting/vat', [\App\Http\Controllers\AccountingReportController::class, 'vat']);

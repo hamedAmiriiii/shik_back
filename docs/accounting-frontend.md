@@ -13,6 +13,7 @@
 | ۷ بستن سال | نوشته شده |
 | ۸ تفصیلی طرف‌حساب | هنوز نه |
 | ۹ ارزش افزوده | هنوز نه |
+| مدارک مالیاتی مرحله ۱ | روزنامه، دفاتر الکترونیکی، آمادگی |
 
 همهٔ روت‌ها زیر `/api` هستند و `Authorization: Bearer` می‌خواهند (گروه `auth:sanctum`).
 
@@ -671,3 +672,36 @@ Body:
 - **مرحله ۵:** تراز آزمایشی، دفتر، سود و زیان، ترازنامه از آرتیکل سند
 - **مرحله ۶:** پرمیشن `accounting`، افتتاحیه، گزارش POS تعهدی (اقساط/چک/اعتبار)
 - **مرحله ۷:** بستن سال / میان‌دوره، قفل تاریخ، سود جاری بعد از آخرین بستن
+- **مدارک مالیاتی مرحله ۱:** دفتر روزنامه، فایل دفاتر الکترونیکی، چک‌لیست آمادگی
+
+---
+
+## مدارک مالیاتی — مرحله ۱
+
+نقشه: [`tax-compliance-roadmap.md`](tax-compliance-roadmap.md)
+
+مشاهده با همان پرمیشن `accounting`. واحد صفحات دفتر تومان است؛ فایل دفاتر الکترونیکی ریال است.
+
+### `GET /api/accounting/journal`
+
+Query: `from`, `to`, `page`, `per_page` (حداکثر ۲۰۰), `export=1` برای خروجی تا ۵۰۰۰ سند.
+
+پاسخ: `rows[]` هر کدام یک سند با `lines[]`، `totals.debit/credit/voucher_count`، `balanced`، `page`، `last_page`، `truncated`.
+
+صفحه: `/admin/accounting/journal`
+
+### `GET /api/accounting/electronic-ledger`
+
+Query: `from`, `to`.
+
+هر سطر یک آرتیکل است. ستون‌ها: ردیف (= شماره سند)، تاریخ `YYYY/MM/DD`، کد/عنوان کل، کد/عنوان معین، شرح، بدهکار ریال، بستانکار ریال.
+
+`download_allowed` فقط وقتی تراز است و خروجی بریده نشده. اگر `balanced=false` UI دانلود را نبندد؟ دانلود را مسدود کنید.
+
+صفحه: `/admin/accounting/electronic-ledger`
+
+### `GET /api/accounting/tax-readiness`
+
+بدون بازه. `ready` وقتی همهٔ موارد `severity=required` برقرار باشند. هر `items[]`: `key`, `title`, `ok`, `severity`, `detail`, `href`.
+
+صفحه: `/admin/accounting/tax-ready`

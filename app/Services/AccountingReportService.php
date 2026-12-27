@@ -390,6 +390,122 @@ class AccountingReportService
         ];
     }
 
+    /**
+     * دفتر روزنامه: اسناد بازه به ترتیب تاریخ و شماره، با آرتیکل‌ها.
+     *
+     * @return array<string, mixed>
+     */
+    public static function journal(int $atelierId, ?string $from = null, ?string $to = null, int $page = 1, int $perPage = 50, bool $all = false): array
+    {
+        $fromG = self::parseDate($from);
+        $toG = self::parseDate($to);
+        self::assertRange($fromG, $toG);
+
+        $page = max(1, $page);
+        $perPage = $all ? 5000 : min(200, max(1, $perPage));
+
+        $base = AccountingVoucher::query()
+            ->where('atelier_id', $atelierId)
+            ->whereIn('status', [
+                AccountingVoucher::STATUS_POSTED,
+                AccountingVoucher::STATUS_REVERSED,
+            ]);
+        if ($fromG) {
+            $base->whereDate('date', '>=', $fromG);
+        }
+        if ($toG) {
+            $base->whereDate('date', '<=', $toG);
+        }
+
+        $total = (clone $base)->count();
+        $voucherQuery = (clone $base)->orderBy('date')->orderBy('number')->orderBy('id');
+        if ($all) {
+            $vouchers = $voucherQuery->limit($perPage)->get();
+            $page = 1;
+        } else {
+            $vouchers = $voucherQuery->forPage($page, $perPage)->get();
+        }
+
+        $voucherIds = $vouchers->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $linesByVoucher = [];
+        if ($voucherIds !== []) {
+            $lines = DB::table('accounting_lines')
+                ->join('accounting_accounts', 'accounting_accounts.id', '=', 'accounting_lines.account_id')
+                ->whereIn('accounting_lines.voucher_id', $voucherIds)
+                ->orderBy('accounting_lines.voucher_id')
+                ->orderBy('accounting_lines.sort_order')
+                ->orderBy('accounting_lines.id')
+                ->get([
+                    'accounting_lines.id',
+                    'accounting_lines.voucher_id',
+                    'accounting_lines.account_id',
+                    'accounting_lines.debit',
+                    'accounting_lines.credit',
+                    'accounting_lines.description',
+                    'accounting_lines.sort_order',
+                    'accounting_accounts.code as account_code',
+                    'accounting_accounts.name as account_name',
+                ]);
+            foreach ($lines as $line) {
+                $linesByVoucher[(int) $line->voucher_id][] = [
+                    'line_id' => (int) $line->id,
+                    'account_id' => (int) $line->account_id,
+                    'account_code' => (string) $line->account_code,
+                    'account_name' => (string) $line->account_name,
+                    'description' => (string) ($line->description ?? ''),
+                    'debit' => round((float) $line->debit, 2),
+                    'credit' => round((float) $line->credit, 2),
+                    'sort_order' => (int) $line->sort_order,
+                ];
+            }
+        }
+
+        $rows = [];
+        foreach ($vouchers as $voucher) {
+            $lines = $linesByVoucher[(int) $voucher->id] ?? [];
+            $debit = 0.0;
+            $credit = 0.0;
+            foreach ($lines as $line) {
+                $debit += $line['debit'];
+                $credit += $line['credit'];
+            }
+            $rows[] = [
+                'voucher_id' => (int) $voucher->id,
+                'number' => (int) $voucher->number,
+                'date' => self::toJalali(optional($voucher->date)->toDateString() ?: (string) $voucher->date),
+                'description' => (string) ($voucher->description ?? ''),
+                'source_type' => (string) $voucher->source_type,
+                'status' => (string) $voucher->status,
+                'is_reversal' => $voucher->reverses_voucher_id !== null,
+                'debit' => round($debit, 2),
+                'credit' => round($credit, 2),
+                'lines' => $lines,
+            ];
+        }
+
+        $turnover = self::postedJoin($atelierId, $fromG, $toG)
+            ->selectRaw('COALESCE(SUM(accounting_lines.debit),0) as debit_sum, COALESCE(SUM(accounting_lines.credit),0) as credit_sum')
+            ->first();
+        $debitTotal = round((float) (optional($turnover)->debit_sum ?? 0), 2);
+        $creditTotal = round((float) (optional($turnover)->credit_sum ?? 0), 2);
+
+        return [
+            'from' => self::toJalali($fromG),
+            'to' => self::toJalali($toG),
+            'rows' => $rows,
+            'totals' => [
+                'debit' => $debitTotal,
+                'credit' => $creditTotal,
+                'voucher_count' => $total,
+            ],
+            'balanced' => abs($debitTotal - $creditTotal) < 0.015,
+            'page' => $page,
+            'per_page' => $perPage,
+            'last_page' => $all ? 1 : max(1, (int) ceil($total / $perPage)),
+            'truncated' => $all && $total > $perPage,
+        ];
+    }
+
     public static function parseDate(?string $value): ?string
     {
         if ($value === null || trim($value) === '') {
