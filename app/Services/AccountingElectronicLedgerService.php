@@ -69,14 +69,14 @@ class AccountingElectronicLedgerService
             'accounting_lines.debit',
             'accounting_lines.credit',
             'accounting_lines.description as line_description',
+            'accounting_vouchers.id as voucher_id',
             'accounting_vouchers.number',
             'accounting_vouchers.date',
             'accounting_vouchers.description as voucher_description',
         ]);
 
         $rows = [];
-        $debitRial = 0;
-        $creditRial = 0;
+        $indexesByVoucher = [];
         foreach ($lines as $line) {
             $debit = round((float) $line->debit, 2);
             $credit = round((float) $line->credit, 2);
@@ -84,10 +84,8 @@ class AccountingElectronicLedgerService
                 continue;
             }
             $map = self::kolMoein($accounts, (int) $line->account_id);
-            $debitAmount = (int) round($debit * 10);
-            $creditAmount = (int) round($credit * 10);
-            $debitRial += $debitAmount;
-            $creditRial += $creditAmount;
+            $voucherId = (int) $line->voucher_id;
+            $indexesByVoucher[$voucherId][] = count($rows);
             $rows[] = [
                 'row' => (int) $line->number,
                 'date' => self::jalaliSlash((string) $line->date),
@@ -96,15 +94,53 @@ class AccountingElectronicLedgerService
                 'moein_code' => $map['moein_code'],
                 'moein_name' => $map['moein_name'],
                 'description' => self::clip(trim((string) ($line->voucher_description ?: $line->line_description))),
-                'debit' => $debitAmount,
-                'credit' => $creditAmount,
+                'debit' => self::tomanToRial($debit),
+                'credit' => self::tomanToRial($credit),
                 'debit_toman' => $debit,
                 'credit_toman' => $credit,
             ];
         }
 
-        $balanced = $debitRial === $creditRial;
+        $roundingAdjusted = 0;
+        $unbalancedVouchers = [];
+        foreach ($indexesByVoucher as $indexes) {
+            $debitToman = 0.0;
+            $creditToman = 0.0;
+            $debitRial = 0;
+            $creditRial = 0;
+            foreach ($indexes as $index) {
+                $debitToman += $rows[$index]['debit_toman'];
+                $creditToman += $rows[$index]['credit_toman'];
+                $debitRial += $rows[$index]['debit'];
+                $creditRial += $rows[$index]['credit'];
+            }
+            $diff = $debitRial - $creditRial;
+            $tomanBalanced = abs($debitToman - $creditToman) <= 0.015;
+            if ($diff === 0 && $tomanBalanced) {
+                continue;
+            }
+            // گرد کردن جداگانهٔ هر آرتیکل می‌تواند سندِ تراز را در ریال یک یا چند واحد جابه‌جا کند.
+            if ($tomanBalanced && abs($diff) <= count($indexes)) {
+                self::plugRialRounding($rows, $indexes, $diff);
+                $roundingAdjusted++;
+                continue;
+            }
+            $unbalancedVouchers[] = $rows[$indexes[0]]['row'];
+        }
+
+        $debitRial = 0;
+        $creditRial = 0;
+        foreach ($rows as $row) {
+            $debitRial += $row['debit'];
+            $creditRial += $row['credit'];
+        }
+
+        $balanced = $debitRial === $creditRial && $unbalancedVouchers === [];
         $truncated = $totalLines > self::MAX_ROWS;
+        $note = 'مبالغ این فایل به ریال است (تومان × ۱۰). قبل از بارگذاری، قالب روز را از سامانه دفاتر تجاری الکترونیکی بگیرید و در صورت اختلاف سرستون فقط همین خروجی را اصلاح کنید. کد حساب همان کدینگ فروشگاه است.';
+        if ($roundingAdjusted > 0) {
+            $note .= ' اختلاف گرد کردن تبدیل ریال روی '.$roundingAdjusted.' سند در همین فایل تراز شد.';
+        }
 
         return [
             'from' => self::toJalali($fromG),
@@ -121,8 +157,47 @@ class AccountingElectronicLedgerService
             'balanced' => $balanced,
             'truncated' => $truncated,
             'download_allowed' => $balanced && ! $truncated && $rows !== [],
-            'note' => 'مبالغ این فایل به ریال است (تومان × ۱۰). قبل از بارگذاری، قالب روز را از سامانه دفاتر تجاری الکترونیکی بگیرید و در صورت اختلاف سرستون فقط همین خروجی را اصلاح کنید. کد حساب همان کدینگ فروشگاه است.',
+            'rounding_adjusted' => $roundingAdjusted,
+            'unbalanced_vouchers' => $unbalancedVouchers,
+            'note' => $note,
         ];
+    }
+
+    /**
+     * تومان با دو رقم اعشار؛ ریال عدد صحیح.
+     */
+    protected static function tomanToRial(float $toman): int
+    {
+        $cents = (int) round($toman * 100);
+
+        return intdiv($cents + ($cents >= 0 ? 5 : -5), 10);
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $rows
+     * @param  array<int, int>  $indexes
+     */
+    protected static function plugRialRounding(array &$rows, array $indexes, int $diff): void
+    {
+        if ($diff === 0) {
+            return;
+        }
+
+        $side = $diff > 0 ? 'credit' : 'debit';
+        $best = null;
+        $bestAmount = 0;
+        foreach ($indexes as $index) {
+            $amount = (int) $rows[$index][$side];
+            if ($amount > $bestAmount) {
+                $bestAmount = $amount;
+                $best = $index;
+            }
+        }
+        if ($best === null) {
+            return;
+        }
+
+        $rows[$best][$side] = $bestAmount + abs($diff);
     }
 
     /**
