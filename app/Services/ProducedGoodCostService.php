@@ -49,6 +49,50 @@ class ProducedGoodCostService
             });
     }
 
+    /**
+     * کالاهای آماده و نیمه‌آماده‌ای که این ماده را در فرمول دارند؛ بدون محاسبه هزینه.
+     *
+     * @return array<int, array{id: int, name: string, is_final: bool, unit_type: string, grams_per_kg: float}>
+     */
+    public function goodsUsingMaterialLight(RawMaterial $material): array
+    {
+        $goods = ProducedGood::query()
+            ->where('atelier_id', $material->atelier_id)
+            ->whereHas('ingredients', function ($q) use ($material) {
+                $q->where('raw_material_id', $material->id);
+            })
+            ->with(['ingredients' => function ($q) use ($material) {
+                $q->where('raw_material_id', $material->id);
+            }])
+            ->orderBy('name')
+            ->get();
+
+        $rows = [];
+        foreach ($goods as $good) {
+            $grams = 0.0;
+            foreach ($good->ingredients as $line) {
+                $grams += (float) $line->grams_per_kg;
+            }
+            $rows[] = [
+                'id' => (int) $good->id,
+                'name' => (string) $good->name,
+                'is_final' => $good->isFinalProduct(),
+                'unit_type' => $good->unitType(),
+                'grams_per_kg' => round($grams, 6),
+            ];
+        }
+
+        usort($rows, function ($a, $b) {
+            if ($a['is_final'] !== $b['is_final']) {
+                return $a['is_final'] ? -1 : 1;
+            }
+
+            return strcmp($a['name'], $b['name']);
+        });
+
+        return $rows;
+    }
+
     public function goodsUsingProducedGood(ProducedGood $ingredient)
     {
         if (! Schema::hasColumn('produced_good_ingredients', 'ingredient_produced_good_id')) {

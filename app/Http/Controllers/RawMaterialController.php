@@ -158,7 +158,7 @@ class RawMaterialController extends Controller
         return response($fifo->attachStock($material->load($this->lotRelations())), 201);
     }
 
-    public function show(Request $request, RawMaterial $rawMaterial, ProducedGoodCostService $costService, RawMaterialFifoService $fifo)
+    public function show(Request $request, RawMaterial $rawMaterial, RawMaterialFifoService $fifo)
     {
         $atelierId = $this->shopAtelierIdOrAbort($request);
         if ((int) $rawMaterial->atelier_id !== $atelierId) {
@@ -166,9 +166,24 @@ class RawMaterialController extends Controller
         }
 
         $fifo->attachStock($rawMaterial->load($this->lotRelations()));
-        $rawMaterial->setAttribute('used_in', $costService->goodsUsingMaterial($rawMaterial)->values());
 
         return response($rawMaterial, 200);
+    }
+
+    /**
+     * کالاهای آماده و نیمه‌آماده مصرف‌کننده این ماده؛ بدون محاسبه هزینه فرمول.
+     */
+    public function usedIn(Request $request, RawMaterial $rawMaterial, ProducedGoodCostService $costService)
+    {
+        $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::PRODUCED_GOODS, 'کالای تولیدی برای این فروشگاه فعال نیست.');
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+        if ((int) $rawMaterial->atelier_id !== $atelierId) {
+            return response(['message' => 'یافت نشد'], 404);
+        }
+
+        return response([
+            'data' => $costService->goodsUsingMaterialLight($rawMaterial),
+        ], 200);
     }
 
     public function update(Request $request, RawMaterial $rawMaterial, RawMaterialFifoService $fifo)
