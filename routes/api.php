@@ -411,7 +411,8 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
     Route::post('employee-payrolls/{employeePayroll}/items', [\App\Http\Controllers\EmployeePayrollItemController::class, 'store']);
     Route::put('employee-payrolls/{employeePayroll}/items/{item}', [\App\Http\Controllers\EmployeePayrollItemController::class, 'update']);
     Route::delete('employee-payrolls/{employeePayroll}/items/{item}', [\App\Http\Controllers\EmployeePayrollItemController::class, 'destroy']);
-    // قالب تکرارشونده، وام، حضور
+    // قالب تکرارشونده، وام، حضور، نسیه فروشگاه
+    Route::get('shop-employees/{shopEmployee}/unpaid-debts', [\App\Http\Controllers\EmployeePayrollController::class, 'unpaidDebts']);
     Route::get('shop-employees/{shopEmployee}/payroll-templates', [\App\Http\Controllers\EmployeePayrollExtraController::class, 'templatesIndex']);
     Route::post('shop-employees/{shopEmployee}/payroll-templates', [\App\Http\Controllers\EmployeePayrollExtraController::class, 'templatesStore']);
     Route::delete('shop-employees/{shopEmployee}/payroll-templates/{template}', [\App\Http\Controllers\EmployeePayrollExtraController::class, 'templatesDestroy']);

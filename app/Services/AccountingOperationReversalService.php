@@ -116,6 +116,14 @@ class AccountingOperationReversalService
             if (! $locked) {
                 throw new RuntimeException('این پرداخت قبلاً برگشت خورده است.');
             }
+            if (
+                Schema::hasColumn('purchase_debt_payments', 'employee_payroll_item_id')
+                && (int) ($locked->employee_payroll_item_id ?? 0) > 0
+            ) {
+                throw new RuntimeException(
+                    'این تسویه از فیش حقوقی ثبت شده است؛ برای برگشت آن، ردیف کسر نسیه را از فیش حقوقی حذف کنید.'
+                );
+            }
             $purchase = Purchase::query()->where('id', $locked->purchase_id)->lockForUpdate()->first();
             if (! $purchase) {
                 throw new RuntimeException('فروش مربوط به این پرداخت یافت نشد.');

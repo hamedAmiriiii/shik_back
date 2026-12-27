@@ -11,9 +11,11 @@ class PurchaseDebtPayment extends Model
         'purchase_id',
         'shop_account_id',
         'cheque_id',
+        'employee_payroll_item_id',
         'card_amount',
         'cash_amount',
         'cheque_amount',
+        'payroll_deduction_amount',
         'note',
         'settlement_batch_id',
         'paid_at',
@@ -23,6 +25,7 @@ class PurchaseDebtPayment extends Model
         'card_amount' => 'decimal:2',
         'cash_amount' => 'decimal:2',
         'cheque_amount' => 'decimal:2',
+        'payroll_deduction_amount' => 'decimal:2',
         'paid_at' => 'datetime',
     ];
 
@@ -46,10 +49,18 @@ class PurchaseDebtPayment extends Model
         return $this->belongsTo(Cheque::class);
     }
 
+    public function payrollItem()
+    {
+        return $this->belongsTo(EmployeePayrollItem::class, 'employee_payroll_item_id');
+    }
+
     public function getAmountAttribute(): float
     {
         return round(
-            (float) $this->card_amount + (float) $this->cash_amount + (float) ($this->cheque_amount ?? 0),
+            (float) $this->card_amount
+            + (float) $this->cash_amount
+            + (float) ($this->cheque_amount ?? 0)
+            + (float) ($this->payroll_deduction_amount ?? 0),
             2
         );
     }

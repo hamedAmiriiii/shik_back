@@ -6,12 +6,14 @@ use App\Models\EmployeePayroll;
 use App\Models\Expense;
 use App\Models\Setting;
 use App\Models\ShopEmployee;
+use App\Services\PayrollDebtDeductionService;
 use App\Services\PayrollSalaryService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 
 class EmployeePayrollController extends Controller
 {
@@ -72,6 +74,7 @@ class EmployeePayrollController extends Controller
 
         $payload = $paginator->toArray();
 
+        $healed = false;
         foreach ($payload['data'] as &$row) {
             $payroll = $paginator->getCollection()->firstWhere('id', $row['id']);
             if ($payroll) {
@@ -79,9 +82,15 @@ class EmployeePayrollController extends Controller
                 $totalAdvances = (float) $payroll->payments
                     ->where('payment_type', \App\Models\EmployeePayrollPayment::TYPE_ADVANCE)
                     ->sum('amount');
+                $resolvedStatus = $payroll->resolvedStatus($totalPaid);
+                if ($payroll->status !== $resolvedStatus) {
+                    $payroll->update(['status' => $resolvedStatus]);
+                    $healed = true;
+                }
+                $row['status'] = $resolvedStatus;
                 $row['total_paid'] = round($totalPaid, 2);
                 $row['total_advances'] = round($totalAdvances, 2);
-                $row['remaining'] = $payroll->remaining();
+                $row['remaining'] = $payroll->remaining($totalPaid);
                 $row['overpaid_amount'] = $payroll->overpaidAmount();
                 $row['salary_calculated'] = $payroll->isSalaryCalculated();
                 $row['can_recalculate'] = $payroll->canRecalculateSalary();
@@ -89,6 +98,18 @@ class EmployeePayrollController extends Controller
             }
         }
         unset($row);
+        if ($healed) {
+            $stats = (clone $filterQuery)
+                ->reorder()
+                ->selectRaw('
+                    COUNT(*) as payroll_count,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as paid_count,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as partial_count,
+                    SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as pending_count,
+                    COALESCE(SUM(salary_amount), 0) as total_salary_amount
+                ', [EmployeePayroll::STATUS_PAID, EmployeePayroll::STATUS_PARTIAL, EmployeePayroll::STATUS_PENDING])
+                ->first();
+        }
         $payload['meta'] = array_merge($payload['meta'] ?? [], [
             'total_salary_amount' => (float) round((float) ($stats->total_salary_amount ?? 0), 2),
             'payroll_count' => (int) ($stats->payroll_count ?? 0),
@@ -102,6 +123,19 @@ class EmployeePayrollController extends Controller
         ]);
 
         return response($payload, 200);
+    }
+
+    public function unpaidDebts(Request $request, ShopEmployee $shopEmployee)
+    {
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+        if ((int) $shopEmployee->atelier_id !== $atelierId) {
+            return response()->json(['message' => 'کارمند متعلق به این فروشگاه نیست.'], 404);
+        }
+
+        return response(
+            PayrollDebtDeductionService::unpaidDebtsForEmployee($atelierId, $shopEmployee),
+            200
+        );
     }
 
     public function store(Request $request)
@@ -124,6 +158,8 @@ class EmployeePayrollController extends Controller
             'overtime_hours' => 'nullable|numeric|min:0|max:744',
             'hourly_wage' => 'nullable|numeric|min:0',
             'note' => 'nullable|string|max:2000',
+            'deduct_shop_debt' => 'nullable|boolean',
+            'deduct_shop_debt_amount' => 'nullable|numeric|min:0',
         ]);
 
         $employee = ShopEmployee::query()
@@ -197,23 +233,58 @@ class EmployeePayrollController extends Controller
         }
 
         $wasNew = ! $existing;
-        $payroll = EmployeePayroll::updateOrCreate(
-            [
-                'shop_employee_id' => $employee->id,
-                'payroll_year' => $year,
-                'payroll_month' => $month,
-            ],
-            $payload
-        );
+        $deductShopDebt = filter_var($fields['deduct_shop_debt'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $deductShopDebtAmount = array_key_exists('deduct_shop_debt_amount', $fields) && $fields['deduct_shop_debt_amount'] !== null
+            ? (float) $fields['deduct_shop_debt_amount']
+            : null;
+        $debtDeduction = null;
 
-        if ($wasNew || ! $payroll->items()->exists()) {
-            $service->applyRecurringAndLoans($payroll, $employee);
+        try {
+            $payroll = DB::transaction(function () use (
+                $employee,
+                $year,
+                $month,
+                $payload,
+                $wasNew,
+                $service,
+                $deductShopDebt,
+                $deductShopDebtAmount,
+                &$debtDeduction
+            ) {
+                $payroll = EmployeePayroll::updateOrCreate(
+                    [
+                        'shop_employee_id' => $employee->id,
+                        'payroll_year' => $year,
+                        'payroll_month' => $month,
+                    ],
+                    $payload
+                );
+
+                if ($wasNew || ! $payroll->items()->exists()) {
+                    $service->applyRecurringAndLoans($payroll, $employee);
+                }
+                $service->applyAutoTaxInsurance($payroll);
+                $payroll = $service->recomputePayrollTotals($payroll);
+
+                if ($deductShopDebt) {
+                    $debtDeduction = PayrollDebtDeductionService::deductForPayroll(
+                        $payroll,
+                        $employee,
+                        $deductShopDebtAmount
+                    );
+                    $payroll = $payroll->fresh(['employee', 'payments', 'items']) ?? $payroll;
+                }
+
+                return $payroll;
+            });
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
         }
-        $service->applyAutoTaxInsurance($payroll);
-        $payroll = $service->recomputePayrollTotals($payroll);
+
         $payroll->load(['employee', 'payments', 'items']);
 
         return response(array_merge($payroll->toArray(), $payroll->paymentSummary(), [
+            'debt_deduction' => $debtDeduction,
             'salary_breakdown' => [
                 'base_salary' => $calc['base_salary_snapshot'],
                 'base_work_hours' => $calc['base_work_hours_snapshot'],
@@ -241,6 +312,7 @@ class EmployeePayrollController extends Controller
         if (Schema::hasTable('employee_payroll_items')) {
             $with[] = 'items';
         }
+        $employeePayroll->syncStatus();
         $payroll = $employeePayroll->load($with);
 
         return response(array_merge($payroll->toArray(), $employeePayroll->paymentSummary(), [
@@ -287,6 +359,8 @@ class EmployeePayrollController extends Controller
             'overtime_hours' => 'sometimes|nullable|numeric|min:0|max:744',
             'hourly_wage' => 'sometimes|nullable|numeric|min:0',
             'note' => 'sometimes|nullable|string|max:2000',
+            'deduct_shop_debt' => 'nullable|boolean',
+            'deduct_shop_debt_amount' => 'nullable|numeric|min:0',
         ]);
 
         $payrollYear = array_key_exists('payroll_year', $fields)
@@ -338,8 +412,8 @@ class EmployeePayrollController extends Controller
             $hoursWorked = (float) ($calc['hours_worked'] ?? $hoursWorked);
         } else {
             $calc = [
-                'salary_amount' => round((float) $employeePayroll->hourly_wage * $hoursWorked, 2),
-                'base_earned_amount' => round((float) $employeePayroll->hourly_wage * $hoursWorked, 2),
+                'salary_amount' => round((float) $employeePayroll->hourly_wage * $hoursWorked, 0),
+                'base_earned_amount' => round((float) $employeePayroll->hourly_wage * $hoursWorked, 0),
                 'base_salary_snapshot' => (float) $employeePayroll->base_salary_snapshot,
                 'base_work_hours_snapshot' => (float) $employeePayroll->base_work_hours_snapshot,
                 'overtime_hours' => 0,
@@ -377,19 +451,48 @@ class EmployeePayrollController extends Controller
             $update['commission_amount'] = $calc['commission_amount'];
         }
 
-        $employeePayroll->update($update);
+        $deductShopDebt = filter_var($fields['deduct_shop_debt'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $deductShopDebtAmount = array_key_exists('deduct_shop_debt_amount', $fields) && $fields['deduct_shop_debt_amount'] !== null
+            ? (float) $fields['deduct_shop_debt_amount']
+            : null;
+        $debtDeduction = null;
 
-        if ($employee) {
-            $service->applyAutoTaxInsurance($employeePayroll);
-            $employeePayroll = $service->recomputePayrollTotals($employeePayroll);
-        } else {
-            $employeePayroll->syncStatus();
+        try {
+            DB::transaction(function () use (
+                &$employeePayroll,
+                $update,
+                $employee,
+                $service,
+                $deductShopDebt,
+                $deductShopDebtAmount,
+                &$debtDeduction
+            ) {
+                $employeePayroll->update($update);
+
+                if ($employee) {
+                    $service->applyAutoTaxInsurance($employeePayroll);
+                    $employeePayroll = $service->recomputePayrollTotals($employeePayroll);
+
+                    if ($deductShopDebt) {
+                        $debtDeduction = PayrollDebtDeductionService::deductForPayroll(
+                            $employeePayroll,
+                            $employee,
+                            $deductShopDebtAmount
+                        );
+                    }
+                } else {
+                    $employeePayroll->syncStatus();
+                }
+            });
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
         }
 
         $fresh = $employeePayroll->fresh()->load(['employee', 'payments', 'items']);
 
         return response([
             'message' => 'کارکرد ماهانه با موفقیت به‌روزرسانی شد.',
+            'debt_deduction' => $debtDeduction,
             'payroll' => array_merge($fresh->toArray(), $fresh->paymentSummary()),
         ], 200);
     }
@@ -404,16 +507,26 @@ class EmployeePayrollController extends Controller
             ], 422);
         }
 
-        DB::transaction(function () use ($employeePayroll) {
-            $employeePayroll->load('payments');
-            foreach ($employeePayroll->payments as $payment) {
-                if ($payment->expense_id) {
-                    Expense::where('id', $payment->expense_id)->delete();
+        try {
+            DB::transaction(function () use ($employeePayroll) {
+                $employeePayroll->load('payments');
+                if (Schema::hasTable('employee_payroll_items')) {
+                    $employeePayroll->load('items');
+                    foreach ($employeePayroll->items as $item) {
+                        PayrollDebtDeductionService::reverseForItem($item);
+                    }
                 }
-                $payment->delete();
-            }
-            $employeePayroll->delete();
-        });
+                foreach ($employeePayroll->payments as $payment) {
+                    if ($payment->expense_id) {
+                        Expense::where('id', $payment->expense_id)->delete();
+                    }
+                    $payment->delete();
+                }
+                $employeePayroll->delete();
+            });
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response(['message' => 'کارکرد ماهانه با موفقیت حذف شد.'], 200);
     }

@@ -197,11 +197,11 @@ class ShopEmployee extends Model
         $hourlyWage = (float) $this->hourly_wage;
         $days = max(0, $daysWorked);
         $otHours = max(0, $overtimeHours);
-        $earnedBase = round($dailyWage * $days, 2);
-        $overtimeAmount = round($hourlyWage * $otHours, 2);
+        $earnedBase = round($dailyWage * $days, 0);
+        $overtimeAmount = round($hourlyWage * $otHours, 0);
 
         return [
-            'salary_amount' => round($earnedBase + $overtimeAmount, 2),
+            'salary_amount' => round($earnedBase + $overtimeAmount, 0),
             'base_salary_snapshot' => $dailyWage,
             'base_work_hours_snapshot' => 0,
             'overtime_hours' => $otHours,
@@ -230,16 +230,16 @@ class ShopEmployee extends Model
 
         if ($baseSalary <= 0) {
             $overtimeHours = $hoursWorked;
-            $overtimeAmount = round($hourlyWage * $hoursWorked, 2);
+            $overtimeAmount = round($hourlyWage * $hoursWorked, 0);
             $total = $overtimeAmount;
         } elseif ($baseWorkHours <= 0 || $hoursWorked >= $baseWorkHours) {
             $overtimeHours = max(0, $hoursWorked - $baseWorkHours);
-            $overtimeAmount = round($hourlyWage * $overtimeHours, 2);
-            $total = round($baseSalary + $overtimeAmount, 2);
+            $overtimeAmount = round($hourlyWage * $overtimeHours, 0);
+            $total = round($baseSalary + $overtimeAmount, 0);
         } else {
             $overtimeHours = 0;
             $overtimeAmount = 0;
-            $total = round(($baseSalary / $baseWorkHours) * $hoursWorked, 2);
+            $total = round(($baseSalary / $baseWorkHours) * $hoursWorked, 0);
         }
 
         return [

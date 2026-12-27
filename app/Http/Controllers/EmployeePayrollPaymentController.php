@@ -22,6 +22,8 @@ class EmployeePayrollPaymentController extends Controller
     {
         $this->assertModelBelongsToStaffAtelier($request, $employeePayroll);
 
+        $employeePayroll->syncStatus();
+
         $payments = $employeePayroll->payments()
             ->with(['paidBy:id,name,last_name', 'expense'])
             ->orderBy('created_at')
@@ -177,6 +179,8 @@ class EmployeePayrollPaymentController extends Controller
             ], 422);
         }
 
+        $employeePayroll->syncStatus();
+
         if ($paymentType === EmployeePayrollPayment::TYPE_SALARY && $employeePayroll->isPaid()) {
             return response()->json([
                 'message' => 'حقوق این ماه کاملاً تسویه شده است (مساعده‌ها از حقوق کسر شده‌اند).',
@@ -199,11 +203,11 @@ class EmployeePayrollPaymentController extends Controller
 
                 if ($paymentType === EmployeePayrollPayment::TYPE_SALARY) {
                     $remaining = $locked->remaining();
-                    if ($remaining <= 0.01) {
+                    if ($remaining < EmployeePayroll::MIN_PAYABLE_REMAINING) {
                         abort(response()->json([
                             'message' => 'مانده‌ای برای پرداخت حقوق باقی نمانده است. مساعده‌های ثبت‌شده از حقوق کسر شده‌اند.',
                             'total_advances' => $locked->totalAdvances(),
-                            'remaining' => $remaining,
+                            'remaining' => 0.0,
                         ], 422));
                     }
                     if ($amount > $remaining + 0.01) {

@@ -730,6 +730,7 @@ class FinancialReportController extends Controller
             $cashCol = Schema::hasColumn('purchase_debt_payments', 'cash_amount');
             $cardCol = Schema::hasColumn('purchase_debt_payments', 'card_amount');
             $chequeCol = Schema::hasColumn('purchase_debt_payments', 'cheque_amount');
+            $payrollCol = Schema::hasColumn('purchase_debt_payments', 'payroll_deduction_amount');
             $parts = [];
             if ($cashCol) {
                 $parts[] = 'COALESCE(cash_amount, 0)';
@@ -739,6 +740,9 @@ class FinancialReportController extends Controller
             }
             if ($chequeCol) {
                 $parts[] = 'COALESCE(cheque_amount, 0)';
+            }
+            if ($payrollCol) {
+                $parts[] = 'COALESCE(payroll_deduction_amount, 0)';
             }
             if ($parts !== []) {
                 $expr = implode(' + ', $parts);

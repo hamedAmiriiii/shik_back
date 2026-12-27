@@ -189,22 +189,30 @@ class AccountingSalePoster
         $cash = round((float) $payment->cash_amount, 2);
         $card = round((float) $payment->card_amount, 2);
         $cheque = round((float) ($payment->cheque_amount ?? 0), 2);
-        $amount = round($cash + $card + $cheque, 2);
+        $payrollDeduction = round((float) ($payment->payroll_deduction_amount ?? 0), 2);
+        $amount = round($cash + $card + $cheque + $payrollDeduction, 2);
         if ($atelierId <= 0 || $amount < 0.01 || ! AccountingLedger::ready()) {
             return null;
         }
 
-        // نقد→صندوق، کارت→کارتخوان، چک→چک دریافتنی؛ حساب بانکی فقط بعد از وصول/تطبیق
+        // نقد→صندوق، کارت→کارتخوان، چک→چک دریافتنی، کسر حقوق→هزینه حقوق؛ حساب بانکی فقط بعد از وصول/تطبیق
         $lines = [];
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.cash'), $cash, 0, 'وصول نقد نسیه');
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.card'), $card, 0, 'وصول کارت نسیه');
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.cheque'), $cheque, 0, 'چک دریافتنی بابت نسیه');
+        AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.payroll_deduction'), $payrollDeduction, 0, 'کسر نسیه از حقوق کارمند');
         AccountingLedger::push($lines, AccountingLedger::mapped($atelierId, 'debt_payment.ar'), 0, $amount, 'کاهش طلب مشتری');
+
+        $isPurePayrollDeduction = $payrollDeduction >= 0.01 && $cash < 0.01 && $card < 0.01 && $cheque < 0.01;
+        $noteSuffix = trim((string) ($payment->note ?? ''));
+        $voucherDescription = $isPurePayrollDeduction
+            ? ('تسویه نسیه فروش #'.$purchase->id.($noteSuffix !== '' ? ' — '.$noteSuffix : ' از حقوق کارمند'))
+            : 'پرداخت نسیه فروش #'.$purchase->id;
 
         return AccountingVoucherService::post(
             $atelierId,
             self::eventDate($payment->paid_at),
-            'پرداخت نسیه فروش #'.$purchase->id,
+            $voucherDescription,
             AccountingVoucher::SOURCE_DEBT_PAYMENT,
             (int) $payment->id,
             $lines

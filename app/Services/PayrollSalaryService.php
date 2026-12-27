@@ -79,9 +79,9 @@ class PayrollSalaryService
         $hours = max(0, $hoursWorked);
         $ot = max(0, $overtimeHours);
         // اگر اضافه‌کار جدا نیامده و فقط کل ساعات آمده، همه با نرخ ساعتی
-        $regularPay = round($rate * $hours, 2);
-        $otPay = round($rate * $ot, 2);
-        $total = round($regularPay + $otPay, 2);
+        $regularPay = round($rate * $hours, 0);
+        $otPay = round($rate * $ot, 0);
+        $total = round($regularPay + $otPay, 0);
 
         return [
             'salary_amount' => $total,
@@ -106,9 +106,9 @@ class PayrollSalaryService
         $amount = (float) ($employee->fixed_monthly_amount ?: $employee->base_salary);
 
         return [
-            'salary_amount' => round($amount, 2),
-            'base_earned_amount' => round($amount, 2),
-            'base_salary_snapshot' => round($amount, 2),
+            'salary_amount' => round($amount, 0),
+            'base_earned_amount' => round($amount, 0),
+            'base_salary_snapshot' => round($amount, 0),
             'base_work_hours_snapshot' => 0,
             'overtime_hours' => 0,
             'overtime_amount' => 0,
@@ -135,12 +135,12 @@ class PayrollSalaryService
             $sales = $this->employeeSalesAmount($employee, $year, $month);
         }
         $percent = (float) ($employee->commission_percent ?? 0);
-        $commission = round($sales * ($percent / 100), 2);
+        $commission = round($sales * ($percent / 100), 0);
 
         if ($withBase) {
             $monthly = $employee->calculateMonthlySalaryPublic($hoursWorked);
             $baseEarned = (float) $monthly['salary_amount'];
-            $total = round($baseEarned + $commission, 2);
+            $total = round($baseEarned + $commission, 0);
 
             return [
                 'salary_amount' => $total,
@@ -163,8 +163,8 @@ class PayrollSalaryService
         $type = ShopEmployee::SALARY_TYPE_COMMISSION;
 
         return [
-            'salary_amount' => round($earned, 2),
-            'base_earned_amount' => round($earned, 2),
+            'salary_amount' => round($earned, 0),
+            'base_earned_amount' => round($earned, 0),
             'base_salary_snapshot' => $floor,
             'base_work_hours_snapshot' => 0,
             'overtime_hours' => 0,
@@ -232,11 +232,11 @@ class PayrollSalaryService
             }
         }
 
-        $net = round(max(0, $baseEarned + $addition - $deduction), 2);
+        $net = round(max(0, $baseEarned + $addition - $deduction), 0);
 
         $payload = ['salary_amount' => $net];
         if (Schema::hasColumn('employee_payrolls', 'base_earned_amount')) {
-            $payload['base_earned_amount'] = round($baseEarned, 2);
+            $payload['base_earned_amount'] = round($baseEarned, 0);
         }
         if (Schema::hasColumn('employee_payrolls', 'items_addition_total')) {
             $payload['items_addition_total'] = round($addition, 2);
@@ -356,8 +356,8 @@ class PayrollSalaryService
                 ->delete();
         }
 
-        $taxAmount = round(($gross * $taxPercent / 100) + $taxFixed, 2);
-        $insAmount = round(($gross * $insurancePercent / 100) + $insuranceFixed, 2);
+        $taxAmount = round(($gross * $taxPercent / 100) + $taxFixed, 0);
+        $insAmount = round(($gross * $insurancePercent / 100) + $insuranceFixed, 0);
 
         if ($taxAmount > 0) {
             $payroll->items()->create([

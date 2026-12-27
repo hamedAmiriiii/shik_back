@@ -13,6 +13,9 @@ class EmployeePayroll extends Model
     public const STATUS_PARTIAL = 'partial';
     public const STATUS_PAID = 'paid';
 
+    /** حداقل مبلغ قابل پرداخت حقوق (۱ تومان)؛ کسریِ زیر ۱ تومان ناشی از اعشار محاسبه تسویه‌شده محسوب می‌شود */
+    public const MIN_PAYABLE_REMAINING = 1.0;
+
     protected $fillable = [
         'atelier_id',
         'shop_employee_id',
@@ -121,13 +124,16 @@ class EmployeePayroll extends Model
     /**
      * مانده قابل پرداخت حقوق پس از کسر مساعده و سایر پرداخت‌ها
      */
-    public function remaining(): float
+    public function remaining(?float $totalPaid = null): float
     {
         if (! $this->isSalaryCalculated()) {
             return 0.0;
         }
 
-        return round(max(0, (float) $this->salary_amount - $this->totalPaid()), 2);
+        $paid = $totalPaid !== null ? round($totalPaid, 2) : $this->totalPaid();
+        $diff = round((float) $this->salary_amount - $paid, 2);
+
+        return $diff < self::MIN_PAYABLE_REMAINING ? 0.0 : $diff;
     }
 
     /**
@@ -169,23 +175,30 @@ class EmployeePayroll extends Model
         return ! $this->hasSalaryPayments();
     }
 
-    public function syncStatus(): void
+    public function resolvedStatus(?float $totalPaid = null): string
     {
-        $paid = $this->totalPaid();
-        $salary = (float) $this->salary_amount;
+        $paid = $totalPaid !== null ? round($totalPaid, 2) : $this->totalPaid();
 
         if (! $this->isSalaryCalculated()) {
             // مساعده قبل از محاسبه حقوق، فیش را تسویه‌شده نشان ندهد
-            $status = $paid > 0 ? self::STATUS_PARTIAL : self::STATUS_PENDING;
-        } elseif ($paid <= 0) {
-            $status = self::STATUS_PENDING;
-        } elseif ($paid < $salary - 0.01) {
-            $status = self::STATUS_PARTIAL;
-        } else {
-            $status = self::STATUS_PAID;
+            return $paid > 0 ? self::STATUS_PARTIAL : self::STATUS_PENDING;
+        }
+        if ($paid <= 0) {
+            return self::STATUS_PENDING;
+        }
+        if ($this->remaining($paid) >= self::MIN_PAYABLE_REMAINING) {
+            return self::STATUS_PARTIAL;
         }
 
-        $this->update(['status' => $status]);
+        return self::STATUS_PAID;
+    }
+
+    public function syncStatus(): void
+    {
+        $status = $this->resolvedStatus();
+        if ($this->status !== $status) {
+            $this->update(['status' => $status]);
+        }
     }
 
     /**
@@ -195,13 +208,15 @@ class EmployeePayroll extends Model
      */
     public function paymentSummary(): array
     {
+        $totalPaid = $this->totalPaid();
+
         return [
             'salary_amount' => round((float) $this->salary_amount, 2),
-            'total_paid' => $this->totalPaid(),
+            'total_paid' => $totalPaid,
             'total_advances' => $this->totalAdvances(),
-            'remaining' => $this->remaining(),
+            'remaining' => $this->remaining($totalPaid),
             'overpaid_amount' => $this->overpaidAmount(),
-            'status' => $this->status,
+            'status' => $this->resolvedStatus($totalPaid),
             'salary_calculated' => $this->isSalaryCalculated(),
             'can_recalculate' => $this->canRecalculateSalary(),
         ];

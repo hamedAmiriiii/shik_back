@@ -1345,12 +1345,17 @@ class PurchaseDebtController extends Controller
             $account = $payment->relationLoaded('shopAccount') ? $payment->shopAccount : null;
             $cheque = $payment->relationLoaded('cheque') ? $payment->cheque : null;
             $chequeAmount = (float) ($payment->cheque_amount ?? 0);
+            $payrollDeductionAmount = (float) ($payment->payroll_deduction_amount ?? 0);
 
             return [
                 'id' => $payment->id,
                 'card_amount' => (float) $payment->card_amount,
                 'cash_amount' => (float) $payment->cash_amount,
                 'cheque_amount' => $chequeAmount,
+                'payroll_deduction_amount' => $payrollDeductionAmount,
+                'employee_payroll_item_id' => Schema::hasColumn('purchase_debt_payments', 'employee_payroll_item_id')
+                    ? ($payment->employee_payroll_item_id ? (int) $payment->employee_payroll_item_id : null)
+                    : null,
                 'cheque_id' => $cheque ? (int) $cheque->id : (
                     Schema::hasColumn('purchase_debt_payments', 'cheque_id')
                         ? ($payment->cheque_id ? (int) $payment->cheque_id : null)
@@ -1458,6 +1463,7 @@ class PurchaseDebtController extends Controller
                     'card_amount' => 0.0,
                     'cash_amount' => 0.0,
                     'cheque_amount' => 0.0,
+                    'payroll_deduction_amount' => 0.0,
                     'amount' => 0.0,
                     'note' => $payment->note,
                     'shop_account_id' => $account ? (int) $account->id : null,
@@ -1477,6 +1483,10 @@ class PurchaseDebtController extends Controller
             );
             $grouped[$batchId]['cheque_amount'] = round(
                 $grouped[$batchId]['cheque_amount'] + (float) ($payment->cheque_amount ?? 0),
+                2
+            );
+            $grouped[$batchId]['payroll_deduction_amount'] = round(
+                $grouped[$batchId]['payroll_deduction_amount'] + (float) ($payment->payroll_deduction_amount ?? 0),
                 2
             );
             $grouped[$batchId]['amount'] = round(

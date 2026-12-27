@@ -4,9 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Models\EmployeePayroll;
 use App\Models\EmployeePayrollItem;
+use App\Services\PayrollDebtDeductionService;
 use App\Services\PayrollSalaryService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 
 class EmployeePayrollItemController extends Controller
 {
@@ -91,6 +94,18 @@ class EmployeePayrollItemController extends Controller
             $fields['amount'] = abs((float) $fields['amount']);
         }
 
+        if (PayrollDebtDeductionService::hasLinkedDebtPayments($item)) {
+            $amountChanged = array_key_exists('amount', $fields)
+                && abs((float) $fields['amount'] - (float) $item->amount) >= 0.01;
+            $typeChanged = array_key_exists('item_type', $fields)
+                && (string) $fields['item_type'] !== (string) $item->item_type;
+            if ($amountChanged || $typeChanged) {
+                return response()->json([
+                    'message' => 'مبلغ یا نوع ردیف کسر نسیه قابل ویرایش نیست؛ برای تغییر، این ردیف را حذف کنید تا بدهی به حساب کارمند برگردد.',
+                ], 422);
+            }
+        }
+
         $item->update($fields);
 
         $payroll = app(PayrollSalaryService::class)->recomputePayrollTotals($employeePayroll);
@@ -116,8 +131,16 @@ class EmployeePayrollItemController extends Controller
             ], 422);
         }
 
-        $item->delete();
-        $payroll = app(PayrollSalaryService::class)->recomputePayrollTotals($employeePayroll);
+        try {
+            $payroll = DB::transaction(function () use ($employeePayroll, $item) {
+                PayrollDebtDeductionService::reverseForItem($item);
+                $item->delete();
+
+                return app(PayrollSalaryService::class)->recomputePayrollTotals($employeePayroll);
+            });
+        } catch (RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response([
             'message' => 'ردیف حذف شد.',

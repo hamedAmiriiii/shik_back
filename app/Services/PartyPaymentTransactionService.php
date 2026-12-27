@@ -167,6 +167,7 @@ class PartyPaymentTransactionService
         $cash = 0.0;
         $card = 0.0;
         $cheque = 0.0;
+        $payrollDeduction = 0.0;
         $purchaseIds = [];
         $phone = '';
         $accountId = null;
@@ -180,6 +181,7 @@ class PartyPaymentTransactionService
             $cash += (float) $payment->cash_amount;
             $card += (float) $payment->card_amount;
             $cheque += (float) ($payment->cheque_amount ?? 0);
+            $payrollDeduction += (float) ($payment->payroll_deduction_amount ?? 0);
             $purchase = $payment->purchase;
             if ($purchase) {
                 $purchaseIds[] = (int) $purchase->id;
@@ -207,14 +209,15 @@ class PartyPaymentTransactionService
         $cash = round($cash, 2);
         $card = round($card, 2);
         $cheque = round($cheque, 2);
-        $amount = round($cash + $card + $cheque, 2);
+        $payrollDeduction = round($payrollDeduction, 2);
+        $amount = round($cash + $card + $cheque + $payrollDeduction, 2);
         $invoiceCount = count($purchaseIds);
         $isBatch = $invoiceCount > 1;
 
         return self::row(
             id: 'debtor_batch_'.$batchId,
             side: 'debtor',
-            method: self::methodFromAmounts($cash, $card, $cheque),
+            method: self::methodFromAmounts($cash, $card, $cheque, $payrollDeduction),
             amount: $amount,
             cash: $cash,
             card: $card,
@@ -248,14 +251,15 @@ class PartyPaymentTransactionService
         $cash = round((float) $payment->cash_amount, 2);
         $card = round((float) $payment->card_amount, 2);
         $cheque = round((float) ($payment->cheque_amount ?? 0), 2);
-        $amount = round($cash + $card + $cheque, 2);
+        $payrollDeduction = round((float) ($payment->payroll_deduction_amount ?? 0), 2);
+        $amount = round($cash + $card + $cheque + $payrollDeduction, 2);
         $phone = trim((string) ($purchase->phone ?? ''));
         $purchaseId = $purchase ? (int) $purchase->id : 0;
 
         return self::row(
             id: 'debtor_pay_'.$payment->id,
             side: 'debtor',
-            method: self::methodFromAmounts($cash, $card, $cheque),
+            method: self::methodFromAmounts($cash, $card, $cheque, $payrollDeduction),
             amount: $amount,
             cash: $cash,
             card: $card,
@@ -636,8 +640,11 @@ class PartyPaymentTransactionService
         ];
     }
 
-    protected static function methodFromAmounts(float $cash, float $card, float $cheque): string
+    protected static function methodFromAmounts(float $cash, float $card, float $cheque, float $payrollDeduction = 0.0): string
     {
+        if ($payrollDeduction >= 0.01 && $cash < 0.01 && $card < 0.01 && $cheque < 0.01) {
+            return 'payroll_deduction';
+        }
         if ($cheque >= 0.01 && $cash < 0.01 && $card < 0.01) {
             return 'cheque';
         }
@@ -658,6 +665,7 @@ class PartyPaymentTransactionService
             'card' => 'کارت',
             'mixed' => 'ترکیبی',
             'cheque' => 'چک',
+            'payroll_deduction' => 'کسر از حقوق',
             'advance' => 'اعتبار ظهرنویسی',
             default => $method,
         };
