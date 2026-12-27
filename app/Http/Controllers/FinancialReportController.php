@@ -7,7 +7,9 @@ use App\Models\Income;
 use App\Models\Invoice;
 use App\Models\ManualTrade;
 use App\Models\Purchase;
+use App\Models\PurchaseItemReturn;
 use App\Services\CustomerCreditExpenseService;
+use App\Services\PurchaseSaleSnapshot;
 use App\Services\DocumentPaymentService;
 use App\Services\ShopAccountBalanceService;
 use App\Services\ShopSalesReportService;
@@ -596,15 +598,38 @@ class FinancialReportController extends Controller
         if ($from && $to) {
             $purchaseBase->where('created_at', '>=', $from)->where('created_at', '<=', $to);
         }
-        $salesGross = (float) (clone $purchaseBase)->sum('total_amount');
-        $creditUsed = (float) (clone $purchaseBase)->sum('credit_used');
+        $salesGross = 0.0;
+        $creditUsed = 0.0;
+        $returnsTotal = 0.0;
+        $purchaseWith = ['purchasedProducts'];
+        if (Schema::hasTable('purchase_item_returns')) {
+            $purchaseWith[] = 'itemReturns';
+        }
+        $periodPurchases = (clone $purchaseBase)
+            ->with($purchaseWith)
+            ->get();
+        foreach ($periodPurchases as $purchase) {
+            $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+            $salesGross += (float) $snapshot['original_sales'];
+            $creditUsed += (float) $snapshot['original_credit_used'];
+        }
+        if (Schema::hasTable('purchase_item_returns')) {
+            $returnsQuery = PurchaseItemReturn::query()->forAtelier($atelierId);
+            if ($from && $to) {
+                $returnsQuery->where('created_at', '>=', $from)->where('created_at', '<=', $to);
+            }
+            $returnsTotal = (float) $returnsQuery->sum('return_sale_total');
+        }
+        $salesGross = round($salesGross, 2);
+        $returnsTotal = round($returnsTotal, 2);
+        $creditUsed = max(0.0, round($creditUsed, 2));
 
         $customerDebtUncollected = $this->sumOpenCustomerDebt(
             $atelierId,
             $from?->toDateTimeString(),
             $to?->toDateTimeString()
         );
-        $salesUsable = max(0, $salesGross - $creditUsed - $customerDebtUncollected);
+        $salesUsable = max(0, $salesGross - $returnsTotal - $creditUsed - $customerDebtUncollected);
         $initialCapitalApprox = round($spendTotal - $salesUsable, 2);
         // سازگاری با فیلد قبلی صفحه
         $capitalGap = round($invoicesPayable - $salesUsable, 2);
@@ -658,12 +683,13 @@ class FinancialReportController extends Controller
             ['index' => 4, 'key' => 'invoices_payable', 'label' => 'فاکتور خرید (با VAT)', 'amount' => round($invoicesPayable, 0), 'strong' => false, 'muted' => false],
             ['index' => 5, 'key' => 'spend_total', 'label' => 'جمع کل خرج (هزینه + فاکتور)', 'amount' => round($spendTotal, 0), 'strong' => true, 'muted' => false],
             ['index' => 6, 'key' => 'sales_total', 'label' => 'فروش کل', 'amount' => round($salesGross, 0), 'strong' => false, 'muted' => false],
-            ['index' => 7, 'key' => 'credit_used', 'label' => '− اعتبار مصرف‌شده', 'amount' => round($creditUsed, 0), 'strong' => false, 'muted' => true],
-            ['index' => 8, 'key' => 'customer_debt_uncollected', 'label' => '− نسیه مشتری باز', 'amount' => round($customerDebtUncollected, 0), 'strong' => false, 'muted' => true],
-            ['index' => 9, 'key' => 'sales_usable', 'label' => 'فروش قابل‌استفاده', 'amount' => round($salesUsable, 0), 'strong' => true, 'muted' => false, 'accent' => true],
-            ['index' => 10, 'key' => 'initial_capital_approx', 'label' => 'سرمایه تقریبی (خرج − فروش)', 'amount' => round($initialCapitalApprox, 0), 'strong' => true, 'muted' => false],
-            ['index' => 11, 'key' => 'equity_311', 'label' => 'سرمایه ثبت‌شده دفتر (۳۱۱)', 'amount' => round($equity311, 0), 'strong' => true, 'muted' => false],
-            ['index' => 12, 'key' => 'supplier_ap_open', 'label' => 'بدهی واقعی باز بستانکاران', 'amount' => round($supplierApOpen, 0), 'strong' => false, 'muted' => false],
+            ['index' => 7, 'key' => 'returns_total', 'label' => '− برگشت فروش', 'amount' => round($returnsTotal, 0), 'strong' => false, 'muted' => true],
+            ['index' => 8, 'key' => 'credit_used', 'label' => '− اعتبار مصرف‌شده', 'amount' => round($creditUsed, 0), 'strong' => false, 'muted' => true],
+            ['index' => 9, 'key' => 'customer_debt_uncollected', 'label' => '− نسیه مشتری باز', 'amount' => round($customerDebtUncollected, 0), 'strong' => false, 'muted' => true],
+            ['index' => 10, 'key' => 'sales_usable', 'label' => 'فروش قابل‌استفاده', 'amount' => round($salesUsable, 0), 'strong' => true, 'muted' => false, 'accent' => true],
+            ['index' => 11, 'key' => 'initial_capital_approx', 'label' => 'سرمایه تقریبی (خرج − فروش)', 'amount' => round($initialCapitalApprox, 0), 'strong' => true, 'muted' => false],
+            ['index' => 12, 'key' => 'equity_311', 'label' => 'سرمایه ثبت‌شده دفتر (۳۱۱)', 'amount' => round($equity311, 0), 'strong' => true, 'muted' => false],
+            ['index' => 13, 'key' => 'supplier_ap_open', 'label' => 'بدهی واقعی باز بستانکاران', 'amount' => round($supplierApOpen, 0), 'strong' => false, 'muted' => false],
         ];
 
         return response([
@@ -673,6 +699,7 @@ class FinancialReportController extends Controller
             'invoices_payable' => round($invoicesPayable, 0),
             'spend_total' => round($spendTotal, 0),
             'sales_total' => round($salesGross, 0),
+            'returns_total' => round($returnsTotal, 0),
             'credit_used' => round($creditUsed, 0),
             'customer_debt_uncollected' => round($customerDebtUncollected, 0),
             'sales_usable' => round($salesUsable, 0),
@@ -691,7 +718,7 @@ class FinancialReportController extends Controller
                 'from' => $from ? Jalalian::fromCarbon($from)->format('Y-m-d') : null,
                 'to' => $to ? Jalalian::fromCarbon($to)->format('Y-m-d') : null,
                 'formula' => [
-                    'sales_usable' => 'فروش کل − اعتبار − نسیه مشتری باز',
+                    'sales_usable' => 'فروش کل − برگشت − اعتبار − نسیه مشتری باز',
                     'initial_capital_approx' => 'جمع خرج − فروش قابل‌استفاده',
                     'capital_gap' => 'فاکتور خرید − فروش قابل‌استفاده',
                     'equity_311' => $scope === 'month'
@@ -717,65 +744,13 @@ class FinancialReportController extends Controller
         if ($to) {
             $query->where('created_at', '<=', $to);
         }
-        $purchases = $query->get([
-                'id',
-                'total_amount',
-                'discount_amount',
-                'credit_used',
-                'cash_amount',
-                'card_amount',
-                'is_debt_settled',
-                'debt_settled_cash_amount',
-                'debt_settled_card_amount',
-            ]);
-
-        if ($purchases->isEmpty()) {
-            return 0.0;
-        }
-
-        $paidByPurchase = [];
+        $with = ['purchasedProducts'];
         if (Schema::hasTable('purchase_debt_payments')) {
-            $cashCol = Schema::hasColumn('purchase_debt_payments', 'cash_amount');
-            $cardCol = Schema::hasColumn('purchase_debt_payments', 'card_amount');
-            $chequeCol = Schema::hasColumn('purchase_debt_payments', 'cheque_amount');
-            $payrollCol = Schema::hasColumn('purchase_debt_payments', 'payroll_deduction_amount');
-            $parts = [];
-            if ($cashCol) {
-                $parts[] = 'COALESCE(cash_amount, 0)';
-            }
-            if ($cardCol) {
-                $parts[] = 'COALESCE(card_amount, 0)';
-            }
-            if ($chequeCol) {
-                $parts[] = 'COALESCE(cheque_amount, 0)';
-            }
-            if ($payrollCol) {
-                $parts[] = 'COALESCE(payroll_deduction_amount, 0)';
-            }
-            if ($parts !== []) {
-                $expr = implode(' + ', $parts);
-                $paidByPurchase = DB::table('purchase_debt_payments')
-                    ->whereIn('purchase_id', $purchases->pluck('id')->all())
-                    ->selectRaw("purchase_id, COALESCE(SUM({$expr}), 0) as paid")
-                    ->groupBy('purchase_id')
-                    ->pluck('paid', 'purchase_id')
-                    ->all();
-            }
+            $with[] = 'debtPayments';
         }
-
         $open = 0.0;
-        foreach ($purchases as $p) {
-            $payable = max(
-                0,
-                (float) $p->total_amount - (float) ($p->discount_amount ?? 0) - (float) ($p->credit_used ?? 0)
-            );
-            $collected = (float) ($p->cash_amount ?? 0) + (float) ($p->card_amount ?? 0);
-            $collected += (float) ($paidByPurchase[(int) $p->id] ?? 0);
-            if ((bool) ($p->is_debt_settled ?? false)) {
-                $collected += (float) ($p->debt_settled_cash_amount ?? 0)
-                    + (float) ($p->debt_settled_card_amount ?? 0);
-            }
-            $open += max(0, $payable - $collected);
+        foreach ($query->with($with)->get() as $purchase) {
+            $open += $purchase->outstandingDebtAmount();
         }
 
         return round($open, 2);

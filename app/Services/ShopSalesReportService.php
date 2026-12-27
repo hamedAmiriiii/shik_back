@@ -479,7 +479,7 @@ class ShopSalesReportService
         $sales = 0.0;
         $costs = 0.0;
         foreach ($purchases as $purchase) {
-            $saleAmount = (float) $purchase->total_amount;
+            $saleAmount = PurchaseSaleSnapshot::originalSales($purchase);
             if ($saleAmount <= 0) {
                 $saleAmount = $purchase->remainingLineSalesTotal();
             }
@@ -546,8 +546,14 @@ class ShopSalesReportService
                     return $chequeAmount;
                 }
                 $payable = $purchase->payableAmount();
+                if ($payable > 0) {
+                    return $payable;
+                }
+                if ($purchase->remainingLineSalesTotal() <= 0.02) {
+                    return 0.0;
+                }
 
-                return $payable > 0 ? $payable : (float) $purchase->total_amount;
+                return PurchaseSaleSnapshot::originalSales($purchase);
             });
     }
 
@@ -606,8 +612,11 @@ class ShopSalesReportService
                 if ($payable > 0) {
                     return $payable;
                 }
+                if ($purchase->remainingLineSalesTotal() <= 0.02) {
+                    return 0.0;
+                }
 
-                return (float) $purchase->total_amount;
+                return PurchaseSaleSnapshot::originalSales($purchase);
             });
     }
 

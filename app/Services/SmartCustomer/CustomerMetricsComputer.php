@@ -3,6 +3,7 @@
 namespace App\Services\SmartCustomer;
 
 use App\Models\ShopCustomerMetric;
+use App\Services\CustomerPurchaseTotals;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -83,6 +84,10 @@ class CustomerMetricsComputer
 
         $processed = 0;
         $seenPhones = [];
+        $netSpent = CustomerPurchaseTotals::netSpentByPhones(
+            $atelierId,
+            $aggregates->pluck('phone')->all()
+        );
 
         foreach ($aggregates as $row) {
             $phone = (string) $row->phone;
@@ -94,7 +99,7 @@ class CustomerMetricsComputer
             $first = $row->first_purchase_at ? Carbon::parse($row->first_purchase_at) : null;
             $last = $row->last_purchase_at ? Carbon::parse($row->last_purchase_at) : null;
             $frequency = (int) $row->frequency;
-            $monetary = round((float) $row->monetary, 2);
+            $monetary = round((float) ($netSpent[$phone] ?? $row->monetary), 2);
             $recency = $last ? (int) $last->diffInDays($now) : 9999;
             $avgDays = null;
             if ($first && $last && $frequency > 1) {

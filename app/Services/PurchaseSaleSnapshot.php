@@ -124,6 +124,14 @@ class PurchaseSaleSnapshot
         return (float) self::forPurchase($purchase)['remaining_sales'];
     }
 
+    /** فروش خالص مشتری: مبلغ اصلی منهای برگشت‌ها. */
+    public static function netSales(Purchase $purchase): float
+    {
+        $snap = self::forPurchase($purchase);
+
+        return max(0.0, round((float) $snap['original_sales'] - (float) $snap['returned_sales'], 2));
+    }
+
     public static function isFullyReturned(Purchase $purchase): bool
     {
         $snap = self::forPurchase($purchase);

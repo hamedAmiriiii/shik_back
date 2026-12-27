@@ -403,15 +403,12 @@ class Purchase extends Model
      */
     public function getPaidAmountAttribute()
     {
-        if ($this->isInstallment()) {
-            return round(max(0, (float) $this->total_amount - $this->unpaidInstallmentsSum()), 2);
-        }
-
-        // اگر installments قبلاً load شده باشد، از آن استفاده می‌کنیم
+        // قسط پرداخت‌شده بعد از برگشت هم همان مبلغ وصول‌شده می‌ماند؛
+        // total_amount دیگر با مانده هم‌تراز نمی‌شود.
         if ($this->relationLoaded('installments')) {
             return $this->installments->where('is_paid', true)->sum('amount');
         }
-        // در غیر این صورت query می‌زنیم
+
         return $this->paidInstallments()->sum('amount');
     }
 

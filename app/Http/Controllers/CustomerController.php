@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\CustomerPhone;
 use App\Models\Purchase;
 use App\Models\UserShiksho;
+use App\Services\CustomerPurchaseTotals;
+use App\Services\PurchaseSaleSnapshot;
 use App\Services\ShopBeneficiaryService;
 use App\Tools\SmsTools;
 use Illuminate\Http\Request;
@@ -184,12 +186,18 @@ class CustomerController extends Controller
         $customers = $query->orderBy('last_purchase_date', 'desc')
             ->paginate($request->input('per_page', 50));
 
+        $netSpent = CustomerPurchaseTotals::netSpentByPhones(
+            $atelierId,
+            collect($customers->items())->pluck('phone')->all()
+        );
+
         // اضافه کردن اعتبار فعلی به هر مشتری (همان فروشگاه)
         foreach ($customers->items() as $customer) {
             $userShiksho = UserShiksho::where('phone', $customer->phone)
                 ->where('atelier_id', $atelierId)
                 ->first();
             $customer->current_credit = $userShiksho ? $userShiksho->credit : 0;
+            $customer->total_spent = $netSpent[(string) $customer->phone] ?? 0;
             if (! isset($customer->name) || $customer->name === null) {
                 $customer->name = $userShiksho->name ?? null;
             }
@@ -206,9 +214,19 @@ class CustomerController extends Controller
         $atelierId = $this->shopAtelierIdOrAbort($request);
 
         // اطلاعات خریدهای مشتری
+        $with = [
+            'purchasedProducts.product',
+            'purchasedProducts.producedGood',
+            'purchasedProducts.rawMaterial',
+        ];
+        if (Schema::hasTable('purchase_item_returns')) {
+            $with[] = 'itemReturns.product';
+            $with[] = 'itemReturns.producedGood';
+            $with[] = 'itemReturns.rawMaterial';
+        }
         $purchases = Purchase::where('phone', $phone)
             ->where('atelier_id', $atelierId)
-            ->with('purchasedProducts.product')
+            ->with($with)
             ->orderBy('id', 'desc')
             ->get();
 
@@ -226,7 +244,9 @@ class CustomerController extends Controller
                 : null,
             'id' => $userShiksho?->id,
             'total_purchases' => $purchases->count(),
-            'total_spent' => $purchases->sum('total_amount'),
+            'total_spent' => round((float) $purchases->sum(
+                fn (Purchase $purchase) => PurchaseSaleSnapshot::netSales($purchase)
+            ), 2),
             'total_credit_earned' => $purchases->sum('credit_earned'),
             'current_credit' => $userShiksho ? $userShiksho->credit : 0,
             'last_purchase_date' => $purchases->first() ? $purchases->first()->created_at : null,
@@ -422,6 +442,17 @@ class CustomerController extends Controller
                 ];
             })
             ->values();
+
+        $netSpent = CustomerPurchaseTotals::netSpentByPhones(
+            $atelierId,
+            $customers->pluck('phone')->all()
+        );
+        $customers = $customers->map(function ($item) use ($netSpent) {
+            $phone = (string) ($item['phone'] ?? '');
+            $item['total_spent'] = $netSpent[$phone] ?? (float) ($item['total_spent'] ?? 0);
+
+            return $item;
+        })->values();
 
         return response([
             'customers' => $customers

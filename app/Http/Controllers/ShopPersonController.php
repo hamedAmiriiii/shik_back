@@ -6,6 +6,7 @@ use App\Models\Purchase;
 use App\Models\PurchaseItemReturn;
 use App\Models\User;
 use App\Models\UserShiksho;
+use App\Services\CustomerPurchaseTotals;
 use App\Services\ShopBeneficiaryService;
 use App\Services\ShopStaffAccess;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -95,19 +96,25 @@ class ShopPersonController extends Controller
         $perPage = max(1, min(100, (int) $request->input('per_page', 30)));
         $page = $query->paginate($perPage);
 
-        $page->getCollection()->transform(function ($row) {
+        $netSpent = CustomerPurchaseTotals::netSpentByPhones(
+            $atelierId,
+            $page->getCollection()->pluck('phone')->all()
+        );
+
+        $page->getCollection()->transform(function ($row) use ($netSpent) {
             $birth = $row->birth_date ? substr((string) $row->birth_date, 0, 10) : null;
             $purchaseCount = (int) $row->purchase_count;
             $invoiceCount = (int) $row->invoice_count;
             $expenseCount = (int) $row->expense_count;
+            $phone = (string) $row->phone;
 
             return [
                 'id' => $row->id ? (int) $row->id : null,
                 'name' => $row->name ? trim((string) $row->name) : null,
-                'phone' => (string) $row->phone,
+                'phone' => $phone,
                 'birth_date' => $birth,
                 'purchase_count' => $purchaseCount,
-                'purchase_total' => round((float) $row->purchase_total, 2),
+                'purchase_total' => round((float) ($netSpent[$phone] ?? $row->purchase_total), 2),
                 'invoice_count' => $invoiceCount,
                 'expense_count' => $expenseCount,
                 'is_buyer' => $purchaseCount > 0,
