@@ -523,6 +523,22 @@ class AccountingVoucherController extends Controller
     }
 
     /**
+     * وضعیت افتتاحیه و تطبیق مانده نقد.
+     * GET /api/accounting/opening
+     */
+    public function openingStatus(Request $request)
+    {
+        $atelierId = $this->assertShopFeature($request, \App\Services\ShopFeatureFlags::ACCOUNTING, 'حسابداری برای این فروشگاه فعال نیست.');
+        if (! AccountingVoucher::tablesReady()) {
+            return response()->json([
+                'message' => 'جدول سند حسابداری وجود ندارد. migration یا فایل SQL را اجرا کنید.',
+            ], 422);
+        }
+
+        return response(['data' => AccountingOpeningService::status($atelierId)], 200);
+    }
+
+    /**
      * مانده نقد عملیاتی را با یک سند افتتاحیه به سرمایه می‌بندد (یک‌بار برای هر فروشگاه).
      * POST /api/accounting/opening
      */

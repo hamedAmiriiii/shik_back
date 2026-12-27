@@ -80,7 +80,9 @@ class AccountingElectronicLedgerService
         foreach ($lines as $line) {
             $debit = round((float) $line->debit, 2);
             $credit = round((float) $line->credit, 2);
-            if ($debit < 0.01 && $credit < 0.01) {
+            $debitRial = self::tomanToRial($debit);
+            $creditRial = self::tomanToRial($credit);
+            if ($debitRial === 0 && $creditRial === 0) {
                 continue;
             }
             $map = self::kolMoein($accounts, (int) $line->account_id);
@@ -94,8 +96,8 @@ class AccountingElectronicLedgerService
                 'moein_code' => $map['moein_code'],
                 'moein_name' => $map['moein_name'],
                 'description' => self::clip(trim((string) ($line->voucher_description ?: $line->line_description))),
-                'debit' => self::tomanToRial($debit),
-                'credit' => self::tomanToRial($credit),
+                'debit' => $debitRial,
+                'credit' => $creditRial,
                 'debit_toman' => $debit,
                 'credit_toman' => $credit,
             ];

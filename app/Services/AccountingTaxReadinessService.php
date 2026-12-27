@@ -34,26 +34,30 @@ class AccountingTaxReadinessService
             $legalName !== '' && ($economic !== '' || $national !== '') && $postal !== '' && $address !== '',
             'required',
             $legalName === '' || ($economic === '' && $national === '') || $postal === '' || $address === ''
-                ? 'نام قانونی، کد اقتصادی یا شناسه ملی، کد پستی و نشانی فروشنده را از چاپ فاکتور رسمی کامل کنید.'
+                ? 'نام قانونی، کد اقتصادی یا شناسه ملی، کد پستی و نشانی فروشنده را در تنظیمات مؤدیان کامل کنید.'
                 : 'مشخصات فروشنده برای فاکتور رسمی و مؤدیان ثبت شده است.',
-            '/admin/accounting/moadian'
+            '/admin/accounting/moadian?tab=settings'
         );
 
-        $opening = false;
+        $openingPosted = false;
+        $cashMatches = false;
         if (AccountingVoucher::tablesReady()) {
-            $opening = AccountingVoucher::query()
-                ->where('atelier_id', $atelierId)
-                ->where('source_type', AccountingVoucher::SOURCE_OPENING)
-                ->where('status', AccountingVoucher::STATUS_POSTED)
-                ->whereNull('reverses_voucher_id')
-                ->exists();
+            $openingStatus = AccountingOpeningService::status($atelierId);
+            $openingPosted = (bool) $openingStatus['posted'];
+            $cashMatches = (bool) $openingStatus['cash_matches'];
         }
+        $openingOk = $openingPosted || $cashMatches;
+        $openingDetail = $openingPosted
+            ? 'افتتاحیه ثبت شده است.'
+            : ($cashMatches
+                ? 'مانده نقد دفتر با حساب‌های فروشگاه یکی است؛ سند افتتاحیه لازم نیست.'
+                : 'مانده نقد دفتر با حساب‌های فروشگاه یکی نیست. از صفحهٔ حسابداری افتتاحیه را ثبت کنید.');
         $items[] = self::item(
             'opening',
-            'سند افتتاحیه',
-            $opening,
+            'مانده نقد و افتتاحیه',
+            $openingOk,
             'required',
-            $opening ? 'افتتاحیه ثبت شده است.' : 'یک‌بار افتتاحیه بزنید تا مانده نقد دفتر با عملیات یکی شود.',
+            $openingDetail,
             '/admin/accounting'
         );
 
@@ -148,7 +152,7 @@ class AccountingTaxReadinessService
             $missingSstid === 0
                 ? 'کالای بدون شناسه و بدون پیش‌فرض نمانده است.'
                 : $missingSstid.' کالا شناسه کالا/خدمت ندارد و شناسه پیش‌فرض هم تعیین نشده است.',
-            '/admin/accounting/moadian'
+            '/admin/accounting/moadian?tab=stuff'
         );
         $items[] = self::item(
             'moadian_failed',

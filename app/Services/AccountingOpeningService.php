@@ -43,25 +43,7 @@ class AccountingOpeningService
             ];
         }
 
-        $shops = ShopAccount::query()->forAtelier($atelierId)->get();
-        $shopIds = $shops->pluck('id')->map(fn ($id) => (int) $id)->all();
-        $operational = $shopIds !== []
-            ? ShopAccountBalanceService::balances($atelierId, $shopIds)
-            : [];
-
-        $lines = [];
-        foreach ($shops as $shop) {
-            $shopId = (int) $shop->id;
-            $ops = round((float) ($operational[$shopId] ?? 0), 2);
-            $cashId = AccountingLedger::shopCashAccountId($atelierId, $shopId);
-            $ledger = self::ledgerSignedBalance($atelierId, $cashId);
-            $gap = round($ops - $ledger, 2);
-            if ($gap > 0.009) {
-                AccountingLedger::push($lines, $cashId, $gap, 0, (string) $shop->name);
-            } elseif ($gap < -0.009) {
-                AccountingLedger::push($lines, $cashId, 0, abs($gap), (string) $shop->name);
-            }
-        }
+        $lines = self::cashGapLines($atelierId);
 
         if ($lines === []) {
             return [
@@ -100,6 +82,63 @@ class AccountingOpeningService
             'already_posted' => false,
             'skipped' => false,
         ];
+    }
+
+    /**
+     * @return array{posted: bool, cash_matches: bool, settled: bool}
+     */
+    public static function status(int $atelierId): array
+    {
+        $posted = false;
+        if (AccountingLedger::ready()) {
+            $posted = AccountingVoucherService::findPosted(
+                $atelierId,
+                AccountingVoucher::SOURCE_OPENING,
+                self::SOURCE_ID
+            ) !== null;
+        }
+
+        $cashMatches = self::cashGapLines($atelierId) === [];
+
+        return [
+            'posted' => $posted,
+            'cash_matches' => $cashMatches,
+            'settled' => $posted || $cashMatches,
+        ];
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected static function cashGapLines(int $atelierId): array
+    {
+        if (! AccountingLedger::ready()) {
+            return [];
+        }
+
+        ChartOfAccountsSeeder::ensureForAtelier($atelierId);
+
+        $shops = ShopAccount::query()->forAtelier($atelierId)->get();
+        $shopIds = $shops->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $operational = $shopIds !== []
+            ? ShopAccountBalanceService::balances($atelierId, $shopIds)
+            : [];
+
+        $lines = [];
+        foreach ($shops as $shop) {
+            $shopId = (int) $shop->id;
+            $ops = round((float) ($operational[$shopId] ?? 0), 2);
+            $cashId = AccountingLedger::shopCashAccountId($atelierId, $shopId);
+            $ledger = self::ledgerSignedBalance($atelierId, $cashId);
+            $gap = round($ops - $ledger, 2);
+            if ($gap > 0.009) {
+                AccountingLedger::push($lines, $cashId, $gap, 0, (string) $shop->name);
+            } elseif ($gap < -0.009) {
+                AccountingLedger::push($lines, $cashId, 0, abs($gap), (string) $shop->name);
+            }
+        }
+
+        return $lines;
     }
 
     protected static function ledgerSignedBalance(int $atelierId, int $accountId): float
