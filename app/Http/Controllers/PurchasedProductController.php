@@ -54,6 +54,7 @@ class PurchasedProductController extends Controller
     if ($hasReturnTable) {
         $query->withCount('itemReturns');
         $query->withSum('itemReturns as returned_sale_total', 'return_sale_total');
+        $query->with('itemReturns');
     }
     $query->where('atelier_id', $atelierId)
         ->where(function ($amountQuery) use ($hasReturnTable) {
@@ -318,10 +319,16 @@ class PurchasedProductController extends Controller
         }
 
         $returnsCount = (int) ($purchaseData['item_returns_count'] ?? 0);
-        $remainingTotal = (float) ($purchaseData['total_amount'] ?? 0);
         $returnedSaleTotal = (float) ($purchaseData['returned_sale_total'] ?? 0);
+        $remainingTotal = $purchase ? (float) $purchase->remainingLineSalesTotal() : (float) ($purchaseData['total_amount'] ?? 0);
+        $originalTotal = $purchase
+            ? (float) \App\Services\PurchaseSaleSnapshot::originalSales($purchase)
+            : (float) ($purchaseData['total_amount'] ?? 0);
+        $purchaseData['remaining_amount'] = $remainingTotal;
+        $purchaseData['original_total_amount'] = $originalTotal;
         $purchaseData['is_fully_returned'] = $returnsCount > 0 && $remainingTotal <= 0.02;
         $purchaseData['returned_sale_total'] = $returnedSaleTotal;
+        unset($purchaseData['item_returns']);
         $latestReturn = $latestReturnsByPurchase[(int) ($purchaseData['id'] ?? 0)] ?? null;
         if ($latestReturn) {
             $purchaseData['last_return_user_name'] = $latestReturn->user_name;
@@ -1027,7 +1034,9 @@ class PurchasedProductController extends Controller
             $purchase->loadCount('itemReturns');
             $purchase->loadSum('itemReturns as returned_sale_total', 'return_sale_total');
             $returnsCount = (int) ($purchase->item_returns_count ?? 0);
-            $remainingTotal = (float) $purchase->total_amount;
+            $remainingTotal = (float) $purchase->remainingLineSalesTotal();
+            $purchase->setAttribute('remaining_amount', $remainingTotal);
+            $purchase->setAttribute('original_total_amount', \App\Services\PurchaseSaleSnapshot::originalSales($purchase));
             $purchase->setAttribute('is_fully_returned', $returnsCount > 0 && $remainingTotal <= 0.02);
             $latestReturn = $purchase->itemReturns->first();
             $purchase->setAttribute('last_return_user_name', $latestReturn?->user_name);
@@ -1057,12 +1066,15 @@ class PurchasedProductController extends Controller
         if ($purchase->isInstallment()) {
             $purchase->load('installments');
         }
+        $snapshot = \App\Services\PurchaseSaleSnapshot::forPurchase($purchase);
+        [$refundCash, $refundCard] = $purchase->isDebt()
+            ? PurchaseItemReturnService::refundableCashCard($purchase)
+            : [(float) $snapshot['remaining_cash'], (float) $snapshot['remaining_card']];
+        $purchase->setAttribute('refundable_cash_amount', $refundCash);
+        $purchase->setAttribute('refundable_card_amount', $refundCard);
         if ($purchase->isDebt()) {
             $purchase->setAttribute('payable_amount', $purchase->payableAmount());
             $purchase->setAttribute('payment_type_label', 'قرضی');
-            [$refundCash, $refundCard] = PurchaseItemReturnService::refundableCashCard($purchase);
-            $purchase->setAttribute('refundable_cash_amount', $refundCash);
-            $purchase->setAttribute('refundable_card_amount', $refundCard);
         }
         if ($purchase->isCheque()) {
             $purchase->load('cheque');

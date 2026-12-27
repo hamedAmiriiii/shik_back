@@ -179,23 +179,28 @@ class FinancialDayActivityService
             $query->whereBetween('created_at', [$startString, $endString]);
         }
 
+        $with = ['purchasedProducts'];
+        if (Schema::hasTable('purchase_item_returns')) {
+            $with[] = 'itemReturns';
+        }
         $purchases = $query
-            ->with(['purchasedProducts'])
+            ->with($with)
             ->orderByDesc('created_at')
             ->limit(500)
             ->get();
 
         foreach ($purchases as $purchase) {
-            $total = round((float) ($purchase->total_amount ?? 0), 2);
+            $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+            $total = round((float) $snapshot['original_sales'], 2);
             if ($total <= 0) {
-                $total = round((float) $purchase->remainingLineSalesTotal(), 2);
+                $total = round((float) ($purchase->total_amount ?? 0), 2);
             }
             if ($total < 0.01) {
                 continue;
             }
 
-            $cash = round((float) ($purchase->cash_amount ?? 0), 2);
-            $card = round((float) ($purchase->card_amount ?? 0), 2);
+            $cash = round((float) $snapshot['original_cash'], 2);
+            $card = round((float) $snapshot['original_card'], 2);
             $type = (string) ($purchase->payment_type ?? 'cash');
             $phone = trim((string) ($purchase->phone ?? ''));
             $party = self::partyFromPhone($phone);

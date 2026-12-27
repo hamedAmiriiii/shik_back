@@ -6,7 +6,7 @@ use App\Models\Installment;
 use App\Models\Product;
 use App\Models\Purchase;
 use App\Models\PurchaseDebtPayment;
-use App\Models\ReturnedProduct;
+use App\Models\PurchaseItemReturn;
 use App\Services\ShopSalesReportService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Schema;
@@ -54,6 +54,9 @@ class ShopDashboardService
         if (Schema::hasTable('purchase_debt_payments')) {
             $with[] = 'debtPayments';
         }
+        if (Schema::hasTable('purchase_item_returns')) {
+            $with[] = 'itemReturns';
+        }
 
         $purchases = Purchase::query()
             ->forAtelier($atelierId)
@@ -77,8 +80,8 @@ class ShopDashboardService
             } elseif ($purchase->isDebt()) {
                 $buckets[$key]['gross_sales'] += $lineSales;
             } elseif ($purchase->isCheque()) {
-                $saleAmount = (float) $purchase->total_amount;
-                $buckets[$key]['gross_sales'] += $saleAmount > 0 ? $saleAmount : $lineSales;
+                $saleAmount = $lineSales;
+                $buckets[$key]['gross_sales'] += $saleAmount;
                 if (! $purchase->isChequeSettled()) {
                     $chequeAmount = $purchase->chequeAmount();
                     if ($chequeAmount <= 0) {
@@ -108,17 +111,20 @@ class ShopDashboardService
             $buckets[$key]['purchases_count']++;
         }
 
-        $returns = ReturnedProduct::query()
-            ->forAtelier($atelierId)
-            ->whereBetween('created_at', [$rangeStart, $rangeEnd])
-            ->get(['sale_price', 'created_at']);
+        if (Schema::hasTable('purchase_item_returns')) {
+            $returns = PurchaseItemReturn::query()
+                ->forAtelier($atelierId)
+                ->whereBetween('created_at', [$rangeStart, $rangeEnd])
+                ->get(['return_sale_total', 'cash_refunded', 'created_at']);
 
-        foreach ($returns as $returned) {
-            $key = self::tehranDateKeyFromModel($returned);
-            if (! isset($buckets[$key])) {
-                continue;
+            foreach ($returns as $returned) {
+                $key = self::tehranDateKeyFromModel($returned);
+                if (! isset($buckets[$key])) {
+                    continue;
+                }
+                $buckets[$key]['total_returns'] += (float) $returned->return_sale_total;
+                $buckets[$key]['cash_amount'] -= (float) ($returned->cash_refunded ?? 0);
             }
-            $buckets[$key]['total_returns'] += (float) $returned->sale_price;
         }
 
         $paidInstallments = Installment::query()
@@ -220,7 +226,10 @@ class ShopDashboardService
         $daily = [];
         $periodTotalSales = 0.0;
         foreach ($buckets as $row) {
-            $row['total_sales'] = (float) $row['gross_sales'];
+            $row['gross_sales'] = (float) $row['gross_sales'];
+            $row['total_sales'] = round((float) $row['gross_sales'] - (float) $row['total_returns'], 2);
+            $row['cash_amount'] = round((float) $row['cash_amount'], 2);
+            $row['card_amount'] = round((float) $row['card_amount'], 2);
             $row['cash_and_card_total'] = (float) ($row['card_amount'] + $row['cash_amount']);
             $row['total_collected'] = (float) ($row['cash_and_card_total'] + $row['installments_collected'] + ($row['debts_collected'] ?? 0) + ($row['cheques_collected'] ?? 0));
             $row['uncollected_cheques'] = (float) ($row['uncollected_cheques'] ?? 0);

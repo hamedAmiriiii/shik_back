@@ -171,18 +171,12 @@ class PurchaseReplaceService
             return;
         }
 
-        $remainingSales = $purchase->remainingLineSalesTotal();
-        $returnedSales = round((float) $returns->sum('return_sale_total'), 2);
-        $originalSales = round($remainingSales + $returnedSales, 2);
-        $earnedRemaining = round((float) $purchase->credit_earned, 2);
-        $usedRemaining = round((float) $purchase->credit_used, 2);
+        $purchase->loadMissing(['purchasedProducts', 'itemReturns']);
+        $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
         $earnedReversed = round((float) $returns->sum('credit_earned_reversed'), 2);
         $refunded = round((float) $returns->sum('credit_used_refund'), 2);
-        $earnedOriginal = round($earnedRemaining + $earnedReversed, 2);
-        $usedOriginal = $usedRemaining;
-        if ($remainingSales > 0.01 && $originalSales > $remainingSales + 0.01 && $usedRemaining >= 0.01) {
-            $usedOriginal = round($usedRemaining * $originalSales / $remainingSales, 2);
-        }
+        $earnedOriginal = (float) $snapshot['original_credit_earned'];
+        $usedOriginal = (float) $snapshot['original_credit_used'];
 
         $delta = round($usedOriginal - $earnedOriginal - $refunded + $earnedReversed, 2);
         if (abs($delta) >= 0.01) {

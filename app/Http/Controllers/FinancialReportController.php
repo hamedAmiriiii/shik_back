@@ -138,6 +138,8 @@ class FinancialReportController extends Controller
         $monthlyData = [];
         $totals = [
             'total_sales' => 0,
+            'total_gross_sales' => 0,
+            'total_returns' => 0,
             'total_purchases' => 0,
             'total_profit' => 0,
             'total_expenses' => 0,
@@ -184,6 +186,8 @@ class FinancialReportController extends Controller
 
             // اضافه کردن به مجموع
             $totals['total_sales'] += $monthData['total_sales'];
+            $totals['total_gross_sales'] += $monthData['total_gross_sales'] ?? $monthData['total_sales'];
+            $totals['total_returns'] += $monthData['total_returns'] ?? 0;
             $totals['total_purchases'] += $monthData['total_purchases'];
             $totals['total_profit'] += $monthData['total_profit'];
             $totals['total_expenses'] += $monthData['total_expenses'];
@@ -394,6 +398,8 @@ class FinancialReportController extends Controller
     {
         $metrics = ShopSalesReportService::salesAndProfitForRange($atelierId, $start, $end);
         $netSales = $metrics['sales'];
+        $grossSales = $metrics['gross_sales'] ?? $netSales;
+        $totalReturns = $metrics['returns'] ?? 0;
         $netPurchase = $metrics['net_purchase'];
         $totalProfit = $metrics['profit'];
         $totalCreditGranted = $metrics['total_credit_granted'];
@@ -466,6 +472,8 @@ class FinancialReportController extends Controller
             'month' => $month,
             'month_name' => $this->getMonthName($month),
             'total_sales' => round($netSales, 2),
+            'total_gross_sales' => round($grossSales, 2),
+            'total_returns' => round($totalReturns, 2),
             'total_purchases' => round($netPurchase, 2),
             'total_profit' => round($totalProfit, 2),
             'total_expenses' => round($totalExpenses, 2),

@@ -16,7 +16,8 @@ use Morilog\Jalali\Jalalian;
 class ShopSalesReportService
 {
     /**
-     * فروش، سود و وصول در بازه (تایم‌زون تهران) — بر اساس اقلام باقی‌مانده فاکتور.
+     * فروش، سود و وصول در بازه (تایم‌زون تهران).
+     * فروش روز فاکتور ناخالص می‌ماند؛ برگشت در روز خودش از خالص کم می‌شود.
      *
      * @return array<string, float>
      */
@@ -33,6 +34,9 @@ class ShopSalesReportService
         $with = ['purchasedProducts', 'installments', 'cheque'];
         if (Schema::hasTable('purchase_debt_payments')) {
             $with[] = 'debtPayments';
+        }
+        if (Schema::hasTable('purchase_item_returns')) {
+            $with[] = 'itemReturns';
         }
         $purchasesQuery = Purchase::with($with)
             ->forAtelier($atelierId);
@@ -60,14 +64,14 @@ class ShopSalesReportService
         $chequePayments = 0.0;
 
         foreach ($purchases as $purchase) {
-            $invoiceSales = self::invoiceSalesAmount($purchase);
+            $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+            $invoiceSales = (float) $snapshot['original_sales'];
             if ($invoiceSales <= 0) {
                 continue;
             }
 
             $discountGiven += self::discountGivenForPurchase($purchase);
-
-            $lineCost = $purchase->remainingLinePurchaseCost();
+            $lineCost = (float) $snapshot['original_cost'];
 
             if ($purchase->isInstallment()) {
                 $totalSales += $invoiceSales;
@@ -77,16 +81,10 @@ class ShopSalesReportService
                 $totalPurchase += $lineCost;
                 $uncollectedPeriodDebts += $purchase->outstandingDebtAmount($endString);
             } elseif ($purchase->isCheque()) {
-                $saleAmount = (float) $purchase->total_amount;
-                if ($saleAmount <= 0) {
-                    $saleAmount = $invoiceSales;
-                }
+                $saleAmount = $invoiceSales;
                 $chequeAmount = $purchase->chequeAmount();
                 if ($chequeAmount <= 0) {
                     $chequeAmount = max(0, round($saleAmount - $purchase->immediatePaidAmount(), 2));
-                }
-                if ($saleAmount <= 0) {
-                    continue;
                 }
 
                 $totalSales += $saleAmount;
@@ -95,16 +93,12 @@ class ShopSalesReportService
                     $chequePayments += $chequeAmount;
                 }
             } else {
-                $saleAmount = (float) $purchase->total_amount;
-                if ($saleAmount <= 0) {
-                    $saleAmount = $invoiceSales;
-                }
-                $totalSales += $saleAmount;
+                $totalSales += $invoiceSales;
                 $totalPurchase += $lineCost;
             }
 
-            $creditEarnedFromPurchases += (float) $purchase->credit_earned;
-            $used = (float) $purchase->credit_used;
+            $creditEarnedFromPurchases += (float) $snapshot['original_credit_earned'];
+            $used = (float) $snapshot['original_credit_used'];
             $creditUsedTotal += $used;
             $funded = CustomerCreditExpenseService::returnFundedForPurchase($atelierId, (int) $purchase->id);
             $creditCost += CustomerCreditExpenseService::loyaltyPortion($used, $funded);
@@ -126,21 +120,18 @@ class ShopSalesReportService
         $installmentsCollected = self::installmentsCollectedInRange($atelierId, $startString, $endString);
         $debtsCollected = self::debtsCollectedInRange($atelierId, $startString, $endString);
         $chequesCollected = self::chequesCollectedInRange($atelierId, $startString, $endString);
+
+        $returnImpact = self::returnsImpactInRange($atelierId, $startString, $endString, $startDay, $endDay);
+        $totalReturns = (float) $returnImpact['sales'];
+        $cashAmount = round($cashAmount - (float) $returnImpact['cash_refunded'], 2);
+        $cardAmount = round($cardAmount - (float) $returnImpact['pos_refunded'], 2);
+
+        $grossSales = round($totalSales, 2);
+        $netSales = round($grossSales - $totalReturns, 2);
+        $netPurchase = round($totalPurchase - (float) $returnImpact['cost'], 2);
         $cashAndCardTotal = round($cardAmount + $cashAmount, 2);
-        // تسویه نقدی دوره؛ پرداخت چکیِ وصول‌نشده جزو وصول نیست
         $settlementTotal = round($cashAndCardTotal + $creditUsedTotal + $installmentsCollected + $debtsCollected + $chequesCollected, 2);
         $totalCollected = $cashAndCardTotal + $installmentsCollected + $debtsCollected + $chequesCollected;
-
-        $returnedProducts = ReturnedProduct::with('product')
-            ->forAtelier($atelierId)
-            ->whereBetween('created_at', [$startString, $endString])
-            ->get();
-
-        [$totalReturns] = self::sumReturnedProducts($returnedProducts);
-
-        // فروش و بها از اقلام باقی‌مانده است؛ برگشت فاکتور را دوباره کم نکنید.
-        $netSales = round($totalSales, 2);
-        $netPurchase = round($totalPurchase, 2);
 
         $manualCreditGranted = UserCreditGrantService::sumManualGrantsInRange(
             $atelierId,
@@ -191,7 +182,7 @@ class ShopSalesReportService
             return (float) $purchase->discount_amount;
         }
 
-        $lineTotal = $purchase->remainingLineSalesTotal();
+        $lineTotal = PurchaseSaleSnapshot::originalSales($purchase);
         if ($lineTotal <= 0) {
             return 0.0;
         }
@@ -200,8 +191,13 @@ class ShopSalesReportService
             return 0.0;
         }
 
-        // جمع خطوط − مبلغ فاکتور = تخفیف (اعتبار مصرف‌شده جداگانه ثبت می‌شود)
-        return max(0, round($lineTotal - (float) $purchase->total_amount, 2));
+        // جمع خطوط اصلی − مبلغ فاکتور = تخفیف (اعتبار مصرف‌شده جداگانه ثبت می‌شود)
+        $stored = (float) $purchase->total_amount;
+        if ($stored <= 0.009) {
+            $stored = $lineTotal;
+        }
+
+        return max(0, round($lineTotal - $stored, 2));
     }
 
     /**
@@ -214,6 +210,8 @@ class ShopSalesReportService
     {
         return [
             'total_sales' => (float) ($metrics['sales'] ?? 0),
+            'gross_sales' => (float) ($metrics['gross_sales'] ?? $metrics['sales'] ?? 0),
+            'total_returns' => (float) ($metrics['returns'] ?? 0),
             'cash_amount' => (float) ($metrics['cash_amount'] ?? 0),
             'card_amount' => (float) ($metrics['card_amount'] ?? 0),
             'installments_collected' => (float) ($metrics['installments_collected'] ?? 0),
@@ -239,8 +237,9 @@ class ShopSalesReportService
      */
     public static function settlementForPurchase(Purchase $purchase, float $lineSales): array
     {
-        $card = (float) $purchase->card_amount;
-        $cash = (float) $purchase->cash_amount;
+        $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+        $card = (float) $snapshot['original_card'];
+        $cash = (float) $snapshot['original_cash'];
 
         if ($purchase->isInstallment()) {
             return [$card, $cash];
@@ -252,11 +251,11 @@ class ShopSalesReportService
 
         if ($purchase->isCheque()) {
             // بخش نقد/کارت فروش ترکیبی در وصول همان روز حساب می‌شود
-            return [(float) $purchase->card_amount, (float) $purchase->cash_amount];
+            return [$card, $cash];
         }
 
         $payable = max(0, round(
-            $lineSales - (float) $purchase->discount_amount - (float) $purchase->credit_used,
+            $lineSales - (float) $purchase->discount_amount - (float) $snapshot['original_credit_used'],
             2
         ));
         $settlement = $card + $cash;
@@ -697,6 +696,8 @@ class ShopSalesReportService
                 'date_jalali' => $jalali->format('Y-m-d'),
                 'weekday' => $weekdays[$jalali->getDayOfWeek()] ?? '',
                 'sales' => 0.0,
+                'gross_sales' => 0.0,
+                'returns' => 0.0,
                 'discount_given' => 0.0,
                 'net_purchase' => 0.0,
                 'credit_cost' => 0.0,
@@ -705,7 +706,11 @@ class ShopSalesReportService
             ];
         }
 
-        $purchasesQuery = Purchase::with(['purchasedProducts'])
+        $with = ['purchasedProducts'];
+        if (Schema::hasTable('purchase_item_returns')) {
+            $with[] = 'itemReturns';
+        }
+        $purchasesQuery = Purchase::with($with)
             ->forAtelier($atelierId);
 
         if ($start->toDateString() === $end->toDateString()) {
@@ -726,29 +731,43 @@ class ShopSalesReportService
                 continue;
             }
 
-            $saleAmount = $invoiceSales;
-            if (! $purchase->isInstallment() && ! $purchase->isDebt()) {
-                $saleAmount = (float) $purchase->total_amount;
-                if ($saleAmount <= 0) {
-                    $saleAmount = $invoiceSales;
-                }
-            }
-
-            $used = (float) $purchase->credit_used;
+            $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+            $saleAmount = (float) $snapshot['original_sales'];
+            $used = (float) $snapshot['original_credit_used'];
             $funded = CustomerCreditExpenseService::returnFundedForPurchase($atelierId, (int) $purchase->id);
 
-            $buckets[$key]['sales'] += $saleAmount;
+            $buckets[$key]['gross_sales'] += $saleAmount;
             $buckets[$key]['discount_given'] += self::discountGivenForPurchase($purchase);
-            $buckets[$key]['net_purchase'] += $purchase->remainingLinePurchaseCost();
+            $buckets[$key]['net_purchase'] += (float) $snapshot['original_cost'];
             $buckets[$key]['credit_cost'] += CustomerCreditExpenseService::loyaltyPortion($used, $funded);
             $buckets[$key]['purchases_count']++;
+        }
+
+        if (Schema::hasTable('purchase_item_returns')) {
+            $dayReturns = PurchaseItemReturn::query()
+                ->forAtelier($atelierId)
+                ->whereBetween('created_at', [$startString, $endString])
+                ->get(['return_sale_total', 'return_purchase_total', 'created_at']);
+            foreach ($dayReturns as $returned) {
+                $raw = $returned->getRawOriginal('created_at');
+                $key = Carbon::parse($raw)->setTimezone('Asia/Tehran')->format('Y-m-d');
+                if (! isset($buckets[$key])) {
+                    continue;
+                }
+                $buckets[$key]['returns'] += (float) $returned->return_sale_total;
+                $buckets[$key]['net_purchase'] -= (float) $returned->return_purchase_total;
+            }
         }
 
         $daily = [];
         $totalSales = 0.0;
         $totalProfit = 0.0;
+        $totalGross = 0.0;
+        $totalReturns = 0.0;
         foreach ($buckets as $row) {
-            $sales = round((float) $row['sales'], 2);
+            $gross = round((float) $row['gross_sales'], 2);
+            $returns = round((float) $row['returns'], 2);
+            $sales = round($gross - $returns, 2);
             $profit = round(
                 $sales - (float) $row['discount_given'] - (float) $row['net_purchase'] - (float) $row['credit_cost'],
                 2
@@ -757,12 +776,16 @@ class ShopSalesReportService
                 'date' => $row['date'],
                 'date_jalali' => $row['date_jalali'],
                 'weekday' => $row['weekday'],
+                'gross_sales' => $gross,
+                'returns' => $returns,
                 'sales' => $sales,
                 'profit' => $profit,
                 'purchases_count' => (int) $row['purchases_count'],
             ];
             $totalSales += $sales;
             $totalProfit += $profit;
+            $totalGross += $gross;
+            $totalReturns += $returns;
         }
 
         return [
@@ -771,6 +794,8 @@ class ShopSalesReportService
             'from_date_jalali' => Jalalian::fromCarbon($start)->format('Y-m-d'),
             'to_date_jalali' => Jalalian::fromCarbon($end)->format('Y-m-d'),
             'total_sales' => round($totalSales, 2),
+            'total_gross_sales' => round($totalGross, 2),
+            'total_returns' => round($totalReturns, 2),
             'total_profit' => round($totalProfit, 2),
             'daily' => $daily,
         ];
@@ -813,9 +838,9 @@ class ShopSalesReportService
      */
     public static function invoiceSalesAmount(\App\Models\Purchase $purchase): float
     {
-        $lineSales = $purchase->remainingLineSalesTotal();
-        if ($lineSales > 0) {
-            return $lineSales;
+        $original = PurchaseSaleSnapshot::originalSales($purchase);
+        if ($original > 0) {
+            return $original;
         }
 
         $total = (float) $purchase->total_amount;
@@ -824,6 +849,63 @@ class ShopSalesReportService
         }
 
         return round((float) $purchase->card_amount + (float) $purchase->cash_amount, 2);
+    }
+
+    /**
+     * اثر برگشت‌های بازه: مبلغ و بها در روز برگشت؛ برگشت کارتخوان روی روز فروش.
+     *
+     * @return array{sales: float, cost: float, cash_refunded: float, pos_refunded: float}
+     */
+    public static function returnsImpactInRange(
+        int $atelierId,
+        string $startString,
+        string $endString,
+        string $startDay,
+        string $endDay
+    ): array {
+        $empty = ['sales' => 0.0, 'cost' => 0.0, 'cash_refunded' => 0.0, 'pos_refunded' => 0.0];
+        if (! Schema::hasTable('purchase_item_returns')) {
+            return $empty;
+        }
+
+        $sales = 0.0;
+        $cost = 0.0;
+        $cashRefunded = 0.0;
+        $rows = PurchaseItemReturn::query()
+            ->forAtelier($atelierId)
+            ->whereBetween('created_at', [$startString, $endString])
+            ->get();
+        foreach ($rows as $row) {
+            $sales += (float) $row->return_sale_total;
+            $cost += (float) $row->return_purchase_total;
+            $cashRefunded += (float) ($row->cash_refunded ?? 0);
+        }
+
+        $posRefunded = 0.0;
+        if (Schema::hasColumn('purchase_item_returns', 'card_refund_destination')) {
+            $posRows = PurchaseItemReturn::query()
+                ->forAtelier($atelierId)
+                ->where('card_refund_destination', PurchaseItemReturnService::CARD_REFUND_POS_TERMINAL)
+                ->whereHas('purchase', function ($q) use ($atelierId, $startDay, $endDay, $startString, $endString) {
+                    $q->forAtelier($atelierId);
+                    if ($startDay === $endDay) {
+                        $q->whereDate('created_at', $startDay);
+                    } else {
+                        $q->whereBetween('created_at', [$startString, $endString]);
+                    }
+                })
+                ->get(['card_refunded']);
+            foreach ($posRows as $row) {
+                $posRefunded += (float) ($row->card_refunded ?? 0);
+            }
+        }
+
+        return [
+            'sales' => round($sales, 2),
+            'cost' => round($cost, 2),
+            'cash_refunded' => round($cashRefunded, 2),
+            'pos_refunded' => round($posRefunded, 2),
+        ];
     }
 
     /**

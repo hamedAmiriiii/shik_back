@@ -284,7 +284,8 @@ class AccountingSalePoster
      */
     protected static function saleLines(int $atelierId, Purchase $purchase): array
     {
-        $sales = round($purchase->remainingLineSalesTotal(), 2);
+        $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+        $sales = round((float) $snapshot['original_sales'], 2);
         if ($sales <= 0) {
             $sales = round((float) $purchase->total_amount, 2);
         }
@@ -293,9 +294,9 @@ class AccountingSalePoster
         }
 
         $discount = round(ShopSalesReportService::discountGivenForPurchase($purchase), 2);
-        $credit = round((float) $purchase->credit_used, 2);
-        $cash = round((float) $purchase->cash_amount, 2);
-        $card = round((float) $purchase->card_amount, 2);
+        $credit = round((float) $snapshot['original_credit_used'], 2);
+        $cash = round((float) $snapshot['original_cash'], 2);
+        $card = round((float) $snapshot['original_card'], 2);
         $cheque = $purchase->isCheque() ? round($purchase->chequeAmount(), 2) : 0.0;
         $ar = 0.0;
         if ($purchase->isDebt() || $purchase->isInstallment()) {
@@ -333,8 +334,19 @@ class AccountingSalePoster
             'purchase.cogs_inv_raw' => 0.0,
             'purchase.cogs_inv_finished' => 0.0,
         ];
+        $returnedQtyByLine = [];
+        if (\Illuminate\Support\Facades\Schema::hasTable('purchase_item_returns')) {
+            $purchase->loadMissing('itemReturns');
+            foreach ($purchase->itemReturns as $returned) {
+                $lineId = (int) ($returned->purchased_product_id ?? 0);
+                if ($lineId > 0) {
+                    $returnedQtyByLine[$lineId] = ($returnedQtyByLine[$lineId] ?? 0) + (float) $returned->quantity;
+                }
+            }
+        }
         foreach ($purchase->purchasedProducts as $item) {
-            $cost = round((float) $item->purchase_price * (float) $item->quantity, 2);
+            $qty = (float) $item->quantity + (float) ($returnedQtyByLine[(int) $item->id] ?? 0);
+            $cost = round((float) $item->purchase_price * $qty, 2);
             if ($cost < 0.01) {
                 continue;
             }

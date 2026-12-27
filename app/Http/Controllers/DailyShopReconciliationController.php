@@ -109,6 +109,8 @@ class DailyShopReconciliationController extends Controller
             'editable' => DailyShopReconciliationService::isDateEditable($dateKey),
             'sales' => [
                 'total_sales' => (float) $metrics['sales'],
+                'gross_sales' => (float) ($metrics['gross_sales'] ?? $metrics['sales']),
+                'total_returns' => (float) ($metrics['returns'] ?? 0),
                 'card_amount' => (float) $metrics['card_amount'],
                 'cash_amount' => (float) $metrics['cash_amount'],
                 'installments_collected' => (float) $metrics['installments_collected'],

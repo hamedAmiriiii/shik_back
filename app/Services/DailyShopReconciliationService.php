@@ -226,7 +226,7 @@ class DailyShopReconciliationService
             $metrics = ShopSalesReportService::salesAndProfitForDate($atelierId, $dayCarbon);
             $tillPaidOut = ShopAccountBalanceService::tillPaidOnDate($atelierId, $dateKey);
             $row['total_sales'] = (float) $metrics['sales'];
-            $row['gross_sales'] = (float) $metrics['gross_sales'];
+            $row['gross_sales'] = (float) ($metrics['gross_sales'] ?? $metrics['sales']);
             $row['total_returns'] = (float) $metrics['returns'];
             $row['card_amount'] = (float) $metrics['card_amount'];
             $row['cash_amount'] = (float) $metrics['cash_amount'];

@@ -287,7 +287,7 @@ class PurchaseItemReturnService
             $returnAmount = round($unitSale * $returnQuantity, 2);
             $returnPurchaseTotal = round($unitPurchase * $returnQuantity, 2);
 
-            $purchase->load('purchasedProducts');
+            $purchase->load(['purchasedProducts', 'itemReturns']);
             $lineTotalBeforeReturn = (float) $purchase->purchasedProducts->sum(function ($pp) {
                 return (float) $pp->sale_price * (float) $pp->quantity;
             });
@@ -465,7 +465,6 @@ class PurchaseItemReturnService
             AccountingReturnPoster::post($log, $settlement);
 
             $purchase->load('purchasedProducts');
-            $purchase->syncAmountsFromRemainingLines();
             $purchase->save();
             $purchase->load('purchasedProducts.product', 'purchasedProducts.producedGood', 'purchasedProducts.rawMaterial');
             if ($customer) {
@@ -681,17 +680,18 @@ class PurchaseItemReturnService
             return self::refundableCashCard($purchase);
         }
 
-        $cash = (float) $purchase->cash_amount;
-        $card = (float) $purchase->card_amount;
-        if ($cash + $card >= 0.01) {
+        $snapshot = PurchaseSaleSnapshot::forPurchase($purchase);
+        $cash = (float) $snapshot['remaining_cash'];
+        $card = (float) $snapshot['remaining_card'];
+        if ($cash + $card >= 0.01 || $snapshot['returned_sales'] >= 0.01) {
             return [max(0, $cash), max(0, $card)];
         }
 
         // فاکتورهای قدیمی بدون تفکیک نقد/کارت → نقد از صندوق
         $paid = max(0, round(
-            (float) $purchase->total_amount
+            (float) $snapshot['original_sales']
             - (float) $purchase->discount_amount
-            - (float) $purchase->credit_used,
+            - (float) $snapshot['original_credit_used'],
             2
         ));
         if ($purchase->isDebt() && ! $purchase->isDebtSettled()) {
