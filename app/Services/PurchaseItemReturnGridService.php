@@ -127,6 +127,7 @@ class PurchaseItemReturnGridService
             'return_purchase_total' => (float) $item->return_purchase_total,
             'phone' => $item->phone,
             'payment_type' => $item->payment_type,
+            'cheque_bank_refunded' => (float) $item->cheque_bank_refunded,
             'credit_used_refund' => (float) $item->credit_used_refund,
             'credit_earned_reversed' => (float) $item->credit_earned_reversed,
             'size' => $item->size,

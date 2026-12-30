@@ -785,6 +785,10 @@ class ShopBackupTables
                 ],
             ],
             [
+                'name' => 'daily_shop_balance_checks',
+                'scope' => 'atelier',
+            ],
+            [
                 'name' => 'daily_shop_reconciliations',
                 'scope' => 'atelier',
                 'fks' => [

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\DailyShopReconciliation;
+use App\Services\DailyBalanceCheck;
 use App\Services\DailyShopReconciliationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -114,6 +115,8 @@ class DailyShopReconciliationController extends Controller
                 'card_amount' => (float) $metrics['card_amount'],
                 'cash_amount' => (float) $metrics['cash_amount'],
                 'installments_collected' => (float) $metrics['installments_collected'],
+                'cheques_collected' => (float) $metrics['cheques_collected'],
+                'pos_activity' => \App\Services\AccountingTreasuryPoster::posActivity($atelierId, $dateKey),
                 'debts_collected' => (float) ($metrics['debts_collected'] ?? 0),
                 'total_collected' => (float) $metrics['total_collected'],
                 'discount_given' => (float) $metrics['discount_given'],
@@ -173,7 +176,7 @@ class DailyShopReconciliationController extends Controller
 
         if ($hasAccountDeposits) {
             $rules['account_deposits'] = 'required|array|min:1';
-            $rules['account_deposits.*.shop_account_id'] = 'required|integer|exists:shop_accounts,id';
+            $rules['account_deposits.*.shop_account_id'] = 'required|integer|distinct|exists:shop_accounts,id';
             $rules['account_deposits.*.amount'] = 'required|numeric|min:0';
         } else {
             $rules['deposit_account_1'] = 'required|numeric|min:0';
@@ -224,6 +227,33 @@ class DailyShopReconciliationController extends Controller
                 'balance' => round((float) ($balances[$a->id] ?? 0), 2),
             ])->values(),
         ], 201);
+    }
+
+    public function balances(Request $request, string $date)
+    {
+        $dateKey = $this->parseDateKey($request, $date);
+        $atelierId = $this->shopAtelierIdOrAbort($request);
+        try {
+            if ($request->isMethod('post')) {
+                if ((int) $this->staffShopAtelierId($request) !== (int) $atelierId) {
+                    abort(403);
+                }
+                $user = $this->requireStaffShopUser($request);
+                $amount = ['required', 'numeric', 'regex:/^-?[0-9]{1,13}(\\.[0-9]{1,2})?$/'];
+                $fields = $request->validate([
+                    'previous_id' => 'required|integer|min:0',
+                    'accounts' => 'required|array|min:1',
+                    'accounts.*.code' => 'required|string|distinct',
+                    'accounts.*.book' => $amount,
+                    'accounts.*.actual' => $amount,
+                    'notes' => 'nullable|string|max:1000',
+                ]);
+                DailyBalanceCheck::record($atelierId, $dateKey, $fields, (int) $user->id, trim($user->name.' '.$user->last_name));
+            }
+            return response()->json(DailyBalanceCheck::report($atelierId, $dateKey));
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
     protected function parseDateKey(Request $request, string $date): string

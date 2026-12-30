@@ -19,6 +19,8 @@ class ChartOfAccountsSeeder
     /** کارتخوان / کارت در راه — تا واریز به حساب فروشگاه قابل خرج از صندوق نیست */
     public const CODE_POS = '11102';
 
+    public const CODE_REFUND_CLEARING = '11103';
+
     public const CODE_ACCOUNT_1 = '11111';
 
     public const CODE_ACCOUNT_2 = '11112';
@@ -91,6 +93,7 @@ class ChartOfAccountsSeeder
             ['code' => '111', 'parent' => '11', 'name' => 'موجودی نقد و بانک', 'level' => $m, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11101', 'parent' => '111', 'name' => 'صندوق نقد', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11102', 'parent' => '111', 'name' => 'کارتخوان (در راه)', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
+            ['code' => self::CODE_REFUND_CLEARING, 'parent' => '111', 'name' => 'پرداخت‌های مرجوعی در انتظار تعیین مبدأ', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11111', 'parent' => '111', 'name' => 'حساب ۱', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11112', 'parent' => '111', 'name' => 'حساب ۲', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],
             ['code' => '11120', 'parent' => '111', 'name' => 'تنخواه', 'level' => $t, 'nature' => $d, 'kind' => AccountingAccount::KIND_ASSET],

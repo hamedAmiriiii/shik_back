@@ -1753,6 +1753,7 @@ class PurchasedProductController extends Controller
             'phone' => 'nullable|string|max:20',
             'card_refund_destination' => 'nullable|string|in:'.implode(',', \App\Services\PurchaseItemReturnService::cardRefundDestinations()),
             'shop_account_id' => 'nullable|integer|min:1',
+            'cheque_refund_paid' => 'sometimes|boolean',
         ]);
 
         $product = $purchasedProduct->product;
@@ -1787,6 +1788,7 @@ class PurchasedProductController extends Controller
                 \App\Services\PurchaseItemReturnService::CARD_REFUND_CUSTOMER_CREDIT
             ),
             'shop_account_id' => $request->input('shop_account_id'),
+            'cheque_refund_paid' => $request->boolean('cheque_refund_paid'),
         ];
 
         try {
@@ -1826,6 +1828,7 @@ class PurchasedProductController extends Controller
             'credit_refunded' => $result['returned_item']['credit_refunded'] ?? null,
             'cash_refunded' => $result['returned_item']['cash_refunded'] ?? null,
             'card_refunded' => $result['returned_item']['card_refunded'] ?? null,
+            'cheque_bank_refunded' => $result['returned_item']['cheque_bank_refunded'] ?? 0,
             'card_refund_destination' => $result['returned_item']['card_refund_destination'] ?? null,
             'purchase' => $purchasePayload,
         ], 200);
@@ -1851,6 +1854,7 @@ class PurchasedProductController extends Controller
         }
 
         return response([
+            'cheque_refund' => \App\Services\PurchaseItemReturnService::chequeRefundPreview($purchase),
             'pos_terminal' => \App\Services\PurchaseItemReturnService::posTerminalRefundAvailability($purchase, $purchaseAtelierId),
         ], 200);
     }
@@ -1862,6 +1866,7 @@ class PurchasedProductController extends Controller
             'phone' => 'nullable|string|max:20',
             'card_refund_destination' => 'nullable|string|in:'.implode(',', \App\Services\PurchaseItemReturnService::cardRefundDestinations()),
             'shop_account_id' => 'nullable|integer|min:1',
+            'cheque_refund_paid' => 'sometimes|boolean',
         ]);
 
         $userName = null;
@@ -1880,6 +1885,7 @@ class PurchasedProductController extends Controller
                 \App\Services\PurchaseItemReturnService::CARD_REFUND_CUSTOMER_CREDIT
             ),
             'shop_account_id' => $request->input('shop_account_id'),
+            'cheque_refund_paid' => $request->boolean('cheque_refund_paid'),
         ];
 
         try {
@@ -1916,6 +1922,7 @@ class PurchasedProductController extends Controller
             'credit_earned_reversed' => $result['credit_earned_reversed'],
             'cash_refunded' => $result['cash_refunded'] ?? null,
             'card_refunded' => $result['card_refunded'] ?? null,
+            'cheque_bank_refunded' => $result['cheque_bank_refunded'] ?? 0,
             'card_refund_destination' => $result['card_refund_destination'] ?? null,
             'phone' => $result['phone'],
             'customer_credit' => $result['customer_credit'],

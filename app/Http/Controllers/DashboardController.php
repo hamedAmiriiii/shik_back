@@ -82,6 +82,7 @@ class DashboardController extends Controller
             'date' => $dateKey,
             'date_jalali' => Jalalian::fromCarbon($dateTehran)->format('Y-m-d'),
             'purchases_count' => $purchasesCount,
+            'pos_activity' => \App\Services\AccountingTreasuryPoster::posActivity($atelierId, $dateKey),
             'gross_sales' => (float) $metrics['gross_sales'],
             'total_sales' => (float) $metrics['sales'],
             'total_profit' => (float) $metrics['profit'],

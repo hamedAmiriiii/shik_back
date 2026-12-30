@@ -55,6 +55,7 @@ class ReturnedProductController extends Controller
             'quantity' => 'nullable|numeric|min:0.001',
             'card_refund_destination' => 'nullable|string|in:'.implode(',', PurchaseItemReturnService::cardRefundDestinations()),
             'shop_account_id' => 'nullable|integer|min:1',
+            'cheque_refund_paid' => 'sometimes|boolean',
         ]);
 
         $staffAtelierId = $this->staffShopAtelierId($request);
@@ -112,6 +113,7 @@ class ReturnedProductController extends Controller
                         PurchaseItemReturnService::CARD_REFUND_CUSTOMER_CREDIT
                     ),
                     'shop_account_id' => $request->input('shop_account_id'),
+                    'cheque_refund_paid' => $request->boolean('cheque_refund_paid'),
                 ]
             );
         } catch (\InvalidArgumentException $e) {

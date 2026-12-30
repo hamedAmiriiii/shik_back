@@ -49,6 +49,7 @@ class DailyShopReconciliationService
         $earlierDiscrepancySum = self::openingCumulativeForMonth($atelierId, $fromDate, $toDate, $resetFrom);
 
         $cumulative = $earlierDiscrepancySum;
+        $checks = DailyBalanceCheck::latestInMonth($atelierId, $fromDate, $toDate);
         $daily = [];
         $periodTotalSales = 0.0;
 
@@ -71,6 +72,7 @@ class DailyShopReconciliationService
                 $shopAccounts
             );
 
+            $daily[count($daily) - 1]['balance_difference_count'] = $checks[$dateKey] ?? null;
             $last = $daily[count($daily) - 1];
             $periodTotalSales += (float) $last['total_sales'];
             $cumulative = (float) $last['cumulative_discrepancy'];
@@ -196,7 +198,12 @@ class DailyShopReconciliationService
             $row['deposit_account_2'] = self::amountForLegacySlot($savedDeposits, ShopAccount::LEGACY_ACCOUNT_2, (float) $recon->deposit_account_2);
             $row['deposit_cash'] = (float) $recon->deposit_cash;
             $row['deposited_total'] = (float) $recon->deposited_total;
-            $row['expected_deposit'] = (float) $recon->total_collected;
+            $snapshot = $recon->collection_breakdown ?? [];
+            $row['pos_activity'] = $snapshot['pos_activity'] ?? null;
+            $row['expected_deposit'] = $row['pos_activity']
+                ?? round((float) $recon->deposited_total - (float) $recon->daily_discrepancy, 2);
+            $row['cheques_collected'] = $snapshot['cheques_collected'] ?? null;
+            $row['debts_collected'] = $snapshot['debts_collected'] ?? null;
             $row['daily_discrepancy'] = (float) $recon->daily_discrepancy;
             $row['is_closed'] = true;
             $row['notes'] = $recon->notes;
@@ -232,7 +239,9 @@ class DailyShopReconciliationService
             $row['cash_amount'] = (float) $metrics['cash_amount'];
             $row['cash_and_card_total'] = (float) $metrics['cash_and_card_total'];
             $row['till_paid_out'] = $tillPaidOut;
-            $row['expected_deposit'] = round(max(0, (float) $metrics['total_collected'] - $tillPaidOut), 2);
+            $row['pos_activity'] = AccountingTreasuryPoster::posActivity($atelierId, $dateKey);
+            $row['expected_deposit'] = $row['pos_activity'] ?? round(max(0, (float) $metrics['total_collected'] - $tillPaidOut), 2);
+            $row['cheques_collected'] = (float) $metrics['cheques_collected'];
             $row['installments_collected'] = (float) $metrics['installments_collected'];
             $row['total_collected'] = (float) $metrics['total_collected'];
             $row['discount_given'] = (float) $metrics['discount_given'];
@@ -536,7 +545,7 @@ class DailyShopReconciliationService
         $totalCollected = (float) $metrics['total_collected'];
         $tillPaidOut = ShopAccountBalanceService::tillPaidOnDate($atelierId, $dateGregorian);
         $expectedDeposit = round(max(0, $totalCollected - $tillPaidOut), 2);
-        $dailyDiscrepancy = round($depositedTotal - $expectedDeposit, 2);
+
 
         $dateJalali = Jalalian::fromCarbon($dateCarbon)->format('Y-m-d');
 
@@ -563,10 +572,18 @@ class DailyShopReconciliationService
             $depositCash,
             $depositedTotal,
             $totalCollected,
-            $dailyDiscrepancy,
+            $expectedDeposit,
             $userName,
             $notes
         ) {
+            AccountingVoucherService::lockAtelier($atelierId);
+            if (AccountingPeriodCloseService::closeDateCovering($atelierId, $dateGregorian)) {
+                throw new \InvalidArgumentException('دوره مالی بسته شده است.');
+            }
+            $posActivity = AccountingTreasuryPoster::posActivity($atelierId, $dateGregorian);
+            $dailyDiscrepancy = $posActivity === null
+                ? round($depositedTotal - $expectedDeposit, 2)
+                : round($depositedTotal - $depositCash - $posActivity, 2);
             $recon = DailyShopReconciliation::query()
                 ->where('atelier_id', $atelierId)
                 ->whereDate('date', $dateGregorian)
@@ -591,6 +608,14 @@ class DailyShopReconciliationService
                 'notes' => $notes,
                 'user_name' => $userName,
             ];
+
+            if (Schema::hasColumn('daily_shop_reconciliations', 'collection_breakdown')) {
+                $payload['collection_breakdown'] = [
+                    'pos_activity' => $posActivity,
+                    'cheques_collected' => (float) $metrics['cheques_collected'],
+                    'debts_collected' => (float) $metrics['debts_collected'],
+                ];
+            }
 
             if ($recon) {
                 $recon->fill($payload);
@@ -625,6 +650,15 @@ class DailyShopReconciliationService
                     ->get()
                     ->keyBy('shop_account_id')
                 : collect();
+
+            // Free all edited allocations first, including moves between two banks.
+            foreach ($existingLines as $line) {
+                $id = (int) $line->shop_account_id;
+                if (isset($resolvedAccountAmounts[$id])
+                    && round((float) $line->amount, 2) !== $resolvedAccountAmounts[$id]) {
+                    AccountingTreasuryPoster::voidReconDeposit($atelierId, (int) $line->id);
+                }
+            }
 
             foreach ($shopAccounts as $account) {
                 $amount = round((float) ($resolvedAccountAmounts[$account->id] ?? 0), 2);

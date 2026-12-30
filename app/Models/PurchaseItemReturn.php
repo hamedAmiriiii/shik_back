@@ -26,6 +26,7 @@ class PurchaseItemReturn extends Model
         'credit_earned_reversed',
         'cash_refunded',
         'card_refunded',
+        'cheque_bank_refunded',
         'card_refund_destination',
         'shop_account_id',
         'size',
@@ -44,6 +45,7 @@ class PurchaseItemReturn extends Model
         'credit_earned_reversed' => 'decimal:2',
         'cash_refunded' => 'decimal:2',
         'card_refunded' => 'decimal:2',
+        'cheque_bank_refunded' => 'decimal:2',
         'shop_account_id' => 'integer',
     ];
 

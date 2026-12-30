@@ -44,6 +44,10 @@ class ShopAccountBalanceSetService
             : Carbon::now('Asia/Tehran')->toDateString();
         AccountingPeriodCloseService::assertDateUnlocked($atelierId, $dateString);
 
+        if (count($items) !== count(array_unique(array_map(fn ($item) => (int) $item['shop_account_id'], $items)))) {
+            throw new RuntimeException('هر حساب را فقط یک بار وارد کنید.');
+        }
+
         $description = $description
             ? trim($description)
             : 'اصلاح مانده حساب با موجودی واقعی';
@@ -95,6 +99,9 @@ class ShopAccountBalanceSetService
                 $target = round((float) ($item['target_balance'] ?? 0), 2);
                 /** @var ShopAccount $shop */
                 $shop = $accounts->get($shopId);
+                if ($shop->isTill() && $target < 0) {
+                    throw new RuntimeException('مانده واقعی صندوق نمی‌تواند منفی باشد.');
+                }
                 $ops = round((float) ($opsNow[$shopId]['balance'] ?? 0), 2);
                 $ledgerId = AccountingLedger::shopCashAccountId($atelierId, $shopId);
                 $ledger = self::ledgerNetDebitById($atelierId, $ledgerId);
@@ -117,7 +124,7 @@ class ShopAccountBalanceSetService
                 $payload = [
                     'atelier_id' => $atelierId,
                     'shop_account_id' => $shopId,
-                    'amount' => $opsDelta,
+                    'amount' => $shop->isTill() ? $ledgerDelta : $opsDelta,
                     'date' => $dateString,
                     'description' => $description,
                 ];
@@ -125,7 +132,7 @@ class ShopAccountBalanceSetService
                     $payload['user_id'] = $userId;
                     $payload['user_name'] = $userName;
                     $payload['balance_before'] = $ops;
-                    $payload['balance_after'] = $shop->isTill() ? $ops : $target;
+                    $payload['balance_after'] = $target;
                 }
 
                 $row = ShopAccountBalanceAdjustment::create($payload);
@@ -145,7 +152,7 @@ class ShopAccountBalanceSetService
                     'name' => $shop->name,
                     'target' => $target,
                     'balance_before' => $ops,
-                    'balance_after' => $shop->isTill() ? $ops : $target,
+                    'balance_after' => $target,
                     'operational_delta' => $opsDelta,
                     'ledger_delta' => $ledgerDelta,
                     'skipped' => false,
@@ -207,14 +214,6 @@ class ShopAccountBalanceSetService
             return 0.0;
         }
 
-        $row = DB::table('accounting_lines as l')
-            ->join('accounting_vouchers as v', 'v.id', '=', 'l.voucher_id')
-            ->where('v.atelier_id', $atelierId)
-            ->whereIn('v.status', ['posted', 'reversed'])
-            ->where('l.account_id', $accountId)
-            ->selectRaw('COALESCE(SUM(l.debit), 0) as d, COALESCE(SUM(l.credit), 0) as c')
-            ->first();
-
-        return round((float) ($row->d ?? 0) - (float) ($row->c ?? 0), 2);
+        return AccountingLedger::accountMovement($atelierId, $accountId);
     }
 }

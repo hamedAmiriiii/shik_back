@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Cheque;
 use App\Models\Expense;
 use App\Models\Installment;
 use App\Models\ManualTrade;
@@ -121,7 +122,7 @@ class ShopSalesReportService
         $debtsCollected = self::debtsCollectedInRange($atelierId, $startString, $endString);
         $chequesCollected = self::chequesCollectedInRange($atelierId, $startString, $endString);
 
-        $returnImpact = self::returnsImpactInRange($atelierId, $startString, $endString, $startDay, $endDay);
+        $returnImpact = self::returnsImpactInRange($atelierId, $startString, $endString);
         $totalReturns = (float) $returnImpact['sales'];
         $cashAmount = round($cashAmount - (float) $returnImpact['cash_refunded'], 2);
         $cardAmount = round($cardAmount - (float) $returnImpact['pos_refunded'], 2);
@@ -273,6 +274,13 @@ class ShopSalesReportService
         return [$card, $cash];
     }
 
+    public static function posRefund(PurchaseItemReturn $row): float
+    {
+        return ($row->card_refund_destination ?? null) === PurchaseItemReturnService::CARD_REFUND_POS_TERMINAL
+            ? (float) ($row->card_refunded ?? 0)
+            : 0.0;
+    }
+
     public static function installmentsCollectedInRange(int $atelierId, string $start, string $end): float
     {
         return (float) Installment::query()
@@ -315,106 +323,11 @@ class ShopSalesReportService
 
         $legacy = $legacyQuery->get();
 
-        $purchaseIds = $payments->pluck('purchase_id')
-            ->merge($legacy->pluck('id'))
-            ->map(fn ($id) => (int) $id)
-            ->unique()
-            ->values()
-            ->all();
-        $nets = self::netDebtCollectionAmounts($purchaseIds);
-
-        $fromPayments = 0.0;
-        foreach ($payments as $payment) {
-            $fromPayments += $nets['payments'][(int) $payment->id]
-                ?? round((float) $payment->card_amount + (float) $payment->cash_amount, 2);
-        }
-
-        $legacyTotal = 0.0;
-        foreach ($legacy as $purchase) {
-            $legacyTotal += $nets['legacy'][(int) $purchase->id]
-                ?? round((float) $purchase->debt_settled_card_amount + (float) $purchase->debt_settled_cash_amount, 2);
-        }
+        // Refunds are separate events on their own dates.
+        $fromPayments = $payments->sum(fn ($row) => (float) $row->card_amount + (float) $row->cash_amount);
+        $legacyTotal = $legacy->sum(fn ($row) => (float) $row->debt_settled_card_amount + (float) $row->debt_settled_cash_amount);
 
         return round($fromPayments + $legacyTotal, 2);
-    }
-
-    /**
-     * نقد و کارتی که از فاکتور نسیه به مشتری برگشت شده.
-     *
-     * @param  array<int>  $purchaseIds
-     * @return array<int, float>
-     */
-    public static function debtRefundedCashCardByPurchase(array $purchaseIds): array
-    {
-        $purchaseIds = array_values(array_unique(array_filter(array_map('intval', $purchaseIds))));
-        if ($purchaseIds === []
-            || ! Schema::hasTable('purchase_item_returns')
-            || ! Schema::hasColumn('purchase_item_returns', 'cash_refunded')
-        ) {
-            return [];
-        }
-
-        return PurchaseItemReturn::query()
-            ->whereIn('purchase_id', $purchaseIds)
-            ->selectRaw('purchase_id, SUM(COALESCE(cash_refunded, 0) + COALESCE(card_refunded, 0)) as refunded')
-            ->groupBy('purchase_id')
-            ->pluck('refunded', 'purchase_id')
-            ->mapWithKeys(fn ($amount, $purchaseId) => [(int) $purchaseId => (float) $amount])
-            ->all();
-    }
-
-    /**
-     * ماندهٔ هر پرداخت نسیه بعد از برگشت. برگشت از قدیمی‌ترین پرداخت کم می‌شود
-     * تا وصولِ برگشت‌خورده در جمع وصول و اختلاف روز نماند.
-     *
-     * @param  array<int>  $purchaseIds
-     * @return array{payments: array<int, float>, legacy: array<int, float>}
-     */
-    public static function netDebtCollectionAmounts(array $purchaseIds): array
-    {
-        $purchaseIds = array_values(array_unique(array_filter(array_map('intval', $purchaseIds))));
-        $paymentNets = [];
-        $legacyNets = [];
-        if ($purchaseIds === []) {
-            return ['payments' => $paymentNets, 'legacy' => $legacyNets];
-        }
-
-        $refundPool = self::debtRefundedCashCardByPurchase($purchaseIds);
-        $purchasesWithPayments = [];
-
-        if (Schema::hasTable('purchase_debt_payments')) {
-            $allPayments = PurchaseDebtPayment::query()
-                ->whereIn('purchase_id', $purchaseIds)
-                ->orderBy('paid_at')
-                ->orderBy('id')
-                ->get();
-
-            foreach ($allPayments as $payment) {
-                $purchaseId = (int) $payment->purchase_id;
-                $purchasesWithPayments[$purchaseId] = true;
-                $amount = round((float) $payment->card_amount + (float) $payment->cash_amount, 2);
-                $cut = min($amount, max(0, (float) ($refundPool[$purchaseId] ?? 0)));
-                $refundPool[$purchaseId] = round(((float) ($refundPool[$purchaseId] ?? 0)) - $cut, 2);
-                $paymentNets[(int) $payment->id] = round($amount - $cut, 2);
-            }
-        }
-
-        $legacyPurchases = Purchase::query()
-            ->whereIn('id', $purchaseIds)
-            ->where('payment_type', 'debt')
-            ->get(['id', 'debt_settled_card_amount', 'debt_settled_cash_amount']);
-
-        foreach ($legacyPurchases as $purchase) {
-            $purchaseId = (int) $purchase->id;
-            if (isset($purchasesWithPayments[$purchaseId])) {
-                continue;
-            }
-            $amount = round((float) $purchase->debt_settled_card_amount + (float) $purchase->debt_settled_cash_amount, 2);
-            $cut = min($amount, max(0, (float) ($refundPool[$purchaseId] ?? 0)));
-            $legacyNets[$purchaseId] = round($amount - $cut, 2);
-        }
-
-        return ['payments' => $paymentNets, 'legacy' => $legacyNets];
     }
 
     /**
@@ -501,60 +414,22 @@ class ShopSalesReportService
         return [round($sales, 2), round($costs, 2)];
     }
 
-    /**
-     * مبلغ چک‌های متصل به فروش که در بازه وصول بانکی یا ظهرنویسی شده‌اند.
-     */
+    public static function clearedReceipts(int $atelierId, string $start, string $end)
+    {
+        return Cheque::query()
+            ->where('atelier_id', $atelierId)
+            ->where('type', Cheque::TYPE_RECEIVED)
+            ->where('status', Cheque::STATUS_CLEARED)
+            ->whereBetween('cleared_at', [$start, $end]);
+    }
+
     public static function chequesCollectedInRange(int $atelierId, string $start, string $end): float
     {
-        if (! Schema::hasTable('cheques') || ! Schema::hasColumn('purchases', 'cheque_id')) {
+        if (! Schema::hasTable('cheques')) {
             return 0.0;
         }
 
-        return (float) Purchase::query()
-            ->forAtelier($atelierId)
-            ->where(function ($q) {
-                $q->where('payment_type', 'cheque')->orWhereNotNull('cheque_id');
-            })
-            ->whereNotNull('cheque_id')
-            ->whereHas('cheque', function ($q) use ($start, $end) {
-                $q->where(function ($inner) use ($start, $end) {
-                    $inner->where(function ($c) use ($start, $end) {
-                        // فقط وصول‌هایی که به صندوق رفته‌اند در انتظار واریز تطبیق‌اند؛
-                        // وصول مستقیم به حساب بانکی/تنخواه از قبل در موجودی حساب نشسته.
-                        $c->where('status', \App\Models\Cheque::STATUS_CLEARED)
-                            ->whereNotNull('cleared_at')
-                            ->whereBetween('cleared_at', [$start, $end])
-                            ->where(function ($dest) {
-                                $dest->whereNull('shop_account_id')
-                                    ->orWhereHas('shopAccount', function ($account) {
-                                        $account->where('type', \App\Models\ShopAccount::TYPE_TILL)
-                                            ->orWhere('legacy_slot', \App\Models\ShopAccount::LEGACY_TILL);
-                                    });
-                            });
-                    })->orWhere(function ($c) use ($start, $end) {
-                        $c->where('status', \App\Models\Cheque::STATUS_TRANSFERRED)
-                            ->whereNotNull('transferred_at')
-                            ->whereBetween('transferred_at', [$start, $end]);
-                    });
-                });
-            })
-            ->with(['purchasedProducts', 'cheque'])
-            ->get()
-            ->sum(function (Purchase $purchase) {
-                $chequeAmount = $purchase->chequeAmount();
-                if ($chequeAmount > 0) {
-                    return $chequeAmount;
-                }
-                $payable = $purchase->payableAmount();
-                if ($payable > 0) {
-                    return $payable;
-                }
-                if ($purchase->remainingLineSalesTotal() <= 0.02) {
-                    return 0.0;
-                }
-
-                return PurchaseSaleSnapshot::originalSales($purchase);
-            });
+        return (float) self::clearedReceipts($atelierId, $start, $end)->sum('amount');
     }
 
     public static function totalUncollectedDebts(int $atelierId): float
@@ -861,16 +736,14 @@ class ShopSalesReportService
     }
 
     /**
-     * اثر برگشت‌های بازه: مبلغ و بها در روز برگشت؛ برگشت کارتخوان روی روز فروش.
+     * اثر برگشت‌های بازه: مبلغ، بها و استرداد وجه در تاریخ ثبت برگشت.
      *
      * @return array{sales: float, cost: float, cash_refunded: float, pos_refunded: float}
      */
     public static function returnsImpactInRange(
         int $atelierId,
         string $startString,
-        string $endString,
-        string $startDay,
-        string $endDay
+        string $endString
     ): array {
         $empty = ['sales' => 0.0, 'cost' => 0.0, 'cash_refunded' => 0.0, 'pos_refunded' => 0.0];
         if (! Schema::hasTable('purchase_item_returns')) {
@@ -880,6 +753,7 @@ class ShopSalesReportService
         $sales = 0.0;
         $cost = 0.0;
         $cashRefunded = 0.0;
+        $posRefunded = 0.0;
         $rows = PurchaseItemReturn::query()
             ->forAtelier($atelierId)
             ->whereBetween('created_at', [$startString, $endString])
@@ -888,25 +762,7 @@ class ShopSalesReportService
             $sales += (float) $row->return_sale_total;
             $cost += (float) $row->return_purchase_total;
             $cashRefunded += (float) ($row->cash_refunded ?? 0);
-        }
-
-        $posRefunded = 0.0;
-        if (Schema::hasColumn('purchase_item_returns', 'card_refund_destination')) {
-            $posRows = PurchaseItemReturn::query()
-                ->forAtelier($atelierId)
-                ->where('card_refund_destination', PurchaseItemReturnService::CARD_REFUND_POS_TERMINAL)
-                ->whereHas('purchase', function ($q) use ($atelierId, $startDay, $endDay, $startString, $endString) {
-                    $q->forAtelier($atelierId);
-                    if ($startDay === $endDay) {
-                        $q->whereDate('created_at', $startDay);
-                    } else {
-                        $q->whereBetween('created_at', [$startString, $endString]);
-                    }
-                })
-                ->get(['card_refunded']);
-            foreach ($posRows as $row) {
-                $posRefunded += (float) ($row->card_refunded ?? 0);
-            }
+            $posRefunded += self::posRefund($row);
         }
 
         return [

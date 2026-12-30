@@ -9,6 +9,18 @@ use Carbon\Carbon;
 
 class AccountingTreasuryPoster
 {
+    // Settlement moves POS funds only. Physical cash uses an explicit transfer.
+    public static function posActivity(int $atelierId, string $date): ?float
+    {
+        if (! AccountingLedger::ready()) {
+            return null;
+        }
+
+        $accountId = AccountingLedger::mapped($atelierId, 'recon_deposit.pos');
+
+        return AccountingLedger::accountMovement($atelierId, $accountId, $date);
+    }
+
     public static function syncReconDeposit(
         DailyShopReconciliationAccountDeposit $deposit,
         int $atelierId,
@@ -55,34 +67,19 @@ class AccountingTreasuryPoster
                 : Carbon::now('Asia/Tehran')->toDateString();
         }
 
-        $credits = [];
-        $posBalance = max(0, AccountingLedger::netDebit($atelierId, ChartOfAccountsSeeder::CODE_POS));
-        $fromPos = round(min($amount, $posBalance), 2);
-        $fromTill = round($amount - $fromPos, 2);
-        if ($fromPos >= 0.01) {
-            $credits[] = [
-                'account_id' => AccountingLedger::mapped($atelierId, 'recon_deposit.pos'),
-                'debit' => 0,
-                'credit' => $fromPos,
-                'description' => 'واریز کارتخوان به حساب',
-            ];
+        $posId = AccountingLedger::mapped($atelierId, 'recon_deposit.pos');
+        $available = max(0, AccountingLedger::accountMovement($atelierId, $posId));
+        if ($amount > $available) {
+            throw new \InvalidArgumentException(
+                'مانده قابل تسویه کارتخوان '.number_format($available).' تومان است. برای واریز نقدی از انتقال بین حساب‌ها استفاده کنید.'
+            );
         }
-        if ($fromTill >= 0.01) {
-            $credits[] = [
-                'account_id' => AccountingLedger::mapped($atelierId, 'recon_deposit.till'),
-                'debit' => 0,
-                'credit' => $fromTill,
-                'description' => 'خروج نقد از صندوق',
-            ];
-        }
-        if ($credits === []) {
-            $credits[] = [
-                'account_id' => AccountingLedger::mapped($atelierId, 'recon_deposit.till'),
-                'debit' => 0,
-                'credit' => $amount,
-                'description' => 'خروج از صندوق فروش',
-            ];
-        }
+        $credits = [[
+            'account_id' => $posId,
+            'debit' => 0,
+            'credit' => $amount,
+            'description' => 'واریز کارتخوان به حساب',
+        ]];
 
         return AccountingVoucherService::post(
             $atelierId,

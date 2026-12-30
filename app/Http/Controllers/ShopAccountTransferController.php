@@ -99,11 +99,6 @@ class ShopAccountTransferController extends Controller
         $user = $this->requireStaffShopUser($request);
         $amount = round((float) $fields['amount'], 2);
 
-        try {
-            DocumentPaymentService::assertCanDebit($atelierId, (int) $from->id, $amount);
-        } catch (\RuntimeException $e) {
-            return response()->json(['message' => $e->getMessage()], 422);
-        }
         $date = isset($fields['date'])
             ? Carbon::parse($fields['date'])->setTimezone('Asia/Tehran')->format('Y-m-d')
             : Carbon::now('Asia/Tehran')->format('Y-m-d');
@@ -112,21 +107,30 @@ class ShopAccountTransferController extends Controller
             ? 'شارژ تنخواه '.$to->name
             : 'انتقال از '.$from->name.' به '.$to->name;
 
-        $transfer = DB::transaction(function () use ($atelierId, $from, $to, $amount, $date, $fields, $user, $defaultTitle) {
-            $row = ShopAccountTransfer::create([
-                'atelier_id' => $atelierId,
-                'from_shop_account_id' => $from->id,
-                'to_shop_account_id' => $to->id,
-                'amount' => $amount,
-                'date' => $date,
-                'title' => $fields['title'] ?? $defaultTitle,
-                'description' => $fields['description'] ?? null,
-                'user_name' => trim($user->name.' '.$user->last_name),
-            ]);
-            AccountingTreasuryPoster::postTransfer($row);
+        try {
+            $transfer = DB::transaction(function () use ($atelierId, $from, $to, $amount, $date, $fields, $user, $defaultTitle) {
+                \App\Services\AccountingVoucherService::lockAtelier($atelierId);
+                DocumentPaymentService::assertCanDebit($atelierId, (int) $from->id, $amount);
+                $row = ShopAccountTransfer::create([
+                    'atelier_id' => $atelierId,
+                    'from_shop_account_id' => $from->id,
+                    'to_shop_account_id' => $to->id,
+                    'amount' => $amount,
+                    'date' => $date,
+                    'title' => $fields['title'] ?? $defaultTitle,
+                    'description' => $fields['description'] ?? null,
+                    'user_name' => trim($user->name.' '.$user->last_name),
+                ]);
+                AccountingTreasuryPoster::postTransfer($row);
 
-            return $row;
-        });
+                return $row;
+            });
+        } catch (\RuntimeException $e) {
+            if ($e instanceof \Illuminate\Database\QueryException) {
+                throw $e;
+            }
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         $balances = ShopAccountBalanceService::balances($atelierId, [$from->id, $to->id]);
 

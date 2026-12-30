@@ -29,8 +29,7 @@ class PurchaseItemReturnService
     public const CARD_REFUND_SHOP_ACCOUNT = 'shop_account';
 
     /**
-     * فاکتورِ روزِ تطبیق‌نخورده: مبلغ از کارتخوانِ همان روز (هنوز واریز نشده) برمی‌گردد
-     * و از جمع کارتخوان آن روز کم می‌شود.
+     * برگشت از مانده کارتخوان در روز استرداد وجه ثبت می‌شود.
      */
     public const CARD_REFUND_POS_TERMINAL = 'pos_terminal';
 
@@ -45,7 +44,7 @@ class PurchaseItemReturnService
     }
 
     /**
-     * امکان برگشت از کارتخوانِ روز فاکتور: تطبیق آن روز هنوز ثبت نشده باشد.
+     * امکان برگشت از کارتخوانِ روز برگشت: تطبیق آن روز هنوز ثبت نشده باشد.
      *
      * @return array{available: bool, reason: string|null, date: string|null, date_jalali: string|null, pending_card_amount: float}
      */
@@ -67,7 +66,7 @@ class PurchaseItemReturnService
             return $result;
         }
 
-        $day = Carbon::parse($rawCreatedAt, 'Asia/Tehran')->startOfDay();
+        $day = Carbon::now('Asia/Tehran')->startOfDay();
         $dayKey = $day->format('Y-m-d');
         $result['date'] = $dayKey;
         $result['date_jalali'] = Jalalian::fromCarbon($day)->format('Y/m/d');
@@ -83,11 +82,30 @@ class PurchaseItemReturnService
             return $result;
         }
 
-        $metrics = ShopSalesReportService::salesAndProfitForDate($atelierId, $day);
-        $result['pending_card_amount'] = round(max(0, (float) $metrics['card_amount']), 2);
+        $pending = AccountingLedger::ready()
+            ? AccountingLedger::accountMovement($atelierId, AccountingLedger::mapped($atelierId, 'purchase_return.pos'))
+            : ShopSalesReportService::salesAndProfitForDate($atelierId, $day)['card_amount'];
+        $result['pending_card_amount'] = round(max(0, (float) $pending), 2);
         $result['available'] = true;
 
         return $result;
+    }
+
+    public static function chequeRefundPreview(Purchase $purchase): ?array
+    {
+        if (! $purchase->isCheque() || ! Schema::hasColumn('purchase_item_returns', 'cheque_bank_refunded')) {
+            return null;
+        }
+        $purchase->loadMissing(['receivedCheques', 'cheque']);
+        if (! $purchase->isChequeSettled()) {
+            return null;
+        }
+        $allocation = self::allocateReturnSettlement($purchase, 1);
+
+        return [
+            'amount' => $allocation['cheque_credit'],
+            'remaining_sales' => $purchase->remainingLineSalesTotal(),
+        ];
     }
 
     public static function purchaseAtelierId(Purchase $purchase): ?int
@@ -163,7 +181,7 @@ class PurchaseItemReturnService
     /**
      * برگشت کامل همه اقلام باقی‌مانده فاکتور.
      *
-     * @param  array{card_refund_destination?: string, shop_account_id?: int|null}  $refundOptions
+     * @param  array{card_refund_destination?: string, shop_account_id?: int|null, cheque_refund_paid?: bool}  $refundOptions
      * @return array<string, mixed>
      */
     public static function processFullReturn(
@@ -233,6 +251,7 @@ class PurchaseItemReturnService
                 'credit_earned_reversed' => round($creditEarnedReversed, 2),
                 'cash_refunded' => round($cashRefunded, 2),
                 'card_refunded' => round($cardRefunded, 2),
+                'cheque_bank_refunded' => array_sum(array_column($returnedItems, 'cheque_bank_refunded')),
                 'card_refund_destination' => $options['card_refund_destination'],
                 'shop_account_id' => $options['shop_account_id'],
                 'customer_credit' => $customer ? (float) $customer->credit : 0,
@@ -246,7 +265,7 @@ class PurchaseItemReturnService
      * برگشت یک یا چند عدد از خط فاکتور.
      * سهم پرداخت‌نشده (نسیه/قسط/چک) بسته می‌شود؛ نقد از صندوق؛ کارت به اعتبار (پیش‌فرض) یا حساب فروشگاه.
      *
-     * @param  array{card_refund_destination?: string, shop_account_id?: int|null}  $refundOptions
+     * @param  array{card_refund_destination?: string, shop_account_id?: int|null, cheque_refund_paid?: bool}  $refundOptions
      * @return array<string, mixed>
      */
     public static function processReturn(
@@ -260,6 +279,9 @@ class PurchaseItemReturnService
         array $refundOptions = []
     ): array {
         $run = function () use ($purchase, $purchasedProduct, $returnQuantity, $userName, $notes, $phone, $refundOptions) {
+            AccountingVoucherService::lockAtelier((int) $purchase->atelier_id);
+            $purchase = Purchase::query()->lockForUpdate()->findOrFail($purchase->id);
+            $purchasedProduct = PurchasedProduct::query()->lockForUpdate()->findOrFail($purchasedProduct->id);
             $options = self::normalizeRefundOptions($refundOptions);
             if ((int) $purchasedProduct->purchase_id !== (int) $purchase->id) {
                 throw new \InvalidArgumentException('این محصول متعلق به این خرید نیست');
@@ -315,6 +337,10 @@ class PurchaseItemReturnService
 
             $purchase->loadMissing(['installments', 'cheque']);
             $settlement = self::allocateReturnSettlement($purchase, $ratio, $options);
+            $bankRefund = $settlement['cheque_bank_refunded'];
+            if ($bankRefund > 0 && ! Schema::hasColumn('purchase_item_returns', 'cheque_bank_refunded')) {
+                throw new \InvalidArgumentException('ابتدا به‌روزرسانی بانک اطلاعاتی برگشت چک را اجرا کنید.');
+            }
             $origEarned = (float) $purchase->credit_earned;
             $creditEarnedReversed = PriceTools::roundToman($origEarned * $ratio);
             if ($creditEarnedReversed > $origEarned) {
@@ -322,10 +348,16 @@ class PurchaseItemReturnService
             }
 
             $cashRefunded = (float) $settlement['cash'];
+            if ($cashRefunded > 0 && AccountingLedger::ready()) {
+                $cashId = AccountingLedger::mapped($atelierId, 'purchase_return.cash');
+                if ($cashRefunded > AccountingLedger::accountMovement($atelierId, $cashId)) {
+                    throw new \InvalidArgumentException('موجودی صندوق برای استرداد نقدی کافی نیست.');
+                }
+            }
             $cardRefunded = (float) $settlement['card'];
             $loyaltyRefunded = (float) $settlement['loyalty'];
             $cardToCredit = (float) $settlement['card_credit'];
-            $creditRefunded = PriceTools::roundToman($loyaltyRefunded + $cardToCredit);
+            $creditRefunded = PriceTools::roundToman($loyaltyRefunded + $cardToCredit + $settlement['cheque_credit']);
 
             if ($cardRefunded >= 0.01
                 && $options['card_refund_destination'] === self::CARD_REFUND_SHOP_ACCOUNT
@@ -439,6 +471,9 @@ class PurchaseItemReturnService
                 $logPayload['shop_account_id'] = $options['shop_account_id'];
             }
 
+            if ($bankRefund > 0) {
+                $logPayload['cheque_bank_refunded'] = $bankRefund;
+            }
             $log = PurchaseItemReturn::create($logPayload);
 
             self::logReturnedProduct(
@@ -462,7 +497,10 @@ class PurchaseItemReturnService
                 $userName
             );
 
-            AccountingReturnPoster::post($log, $settlement);
+            $voucher = AccountingReturnPoster::post($log, $settlement);
+            if ($bankRefund > 0 && ! $voucher) {
+                throw new \InvalidArgumentException('سند فروش اصلی یا دفتر حسابداری در دسترس نیست. پرداخت سهم چک ثبت نشد.');
+            }
 
             $purchase->load('purchasedProducts');
             $purchase->save();
@@ -486,6 +524,7 @@ class PurchaseItemReturnService
                     'credit_earned_reversed' => $creditEarnedReversed,
                     'cash_refunded' => $cashRefunded,
                     'card_refunded' => $cardRefunded,
+                    'cheque_bank_refunded' => $bankRefund,
                     'card_refund_destination' => $options['card_refund_destination'],
                     'shop_account_id' => $options['shop_account_id'],
                     'unpaid_reduced' => round($settlement['ar'] + $settlement['cheque'], 2),
@@ -520,6 +559,8 @@ class PurchaseItemReturnService
      *   wallet: float,
      *   ar: float,
      *   cheque: float,
+     *   cheque_credit: float,
+     *   cheque_bank_refunded: float,
      *   card_refund_destination: string,
      *   shop_account_id: int|null
      * }
@@ -553,17 +594,40 @@ class PurchaseItemReturnService
 
         $ar = 0.0;
         $cheque = 0.0;
+        $chequeCredit = 0.0;
 
         if ($purchase->isInstallment()) {
             $unpaid = (float) $purchase->installments->where('is_paid', false)->sum('amount');
             $ar = round($unpaid * $ratio, 2);
         } elseif ($purchase->isDebt() && ! $purchase->isDebtSettled()) {
             $ar = round($purchase->outstandingDebtAmount() * $ratio, 2);
-        } elseif ($purchase->isCheque() && ! $purchase->isChequeSettled()) {
-            $cheque = round($purchase->outstandingChequeAmount() * $ratio, 2);
+        } elseif ($purchase->isCheque()) {
+            $purchase->loadMissing('receivedCheques');
+            $rows = $purchase->saleChequeRows();
+            if ($purchase->isChequeSettled()) {
+                // The cheque face value stays unchanged across partial returns.
+                $remaining = max(0, $purchase->payableAmount() - $cashBase - $cardBase);
+                $chequeCredit = PriceTools::roundToman(min($remaining, $purchase->chequeAmount()) * $ratio);
+            } elseif ($rows->count() === 1 && $purchase->cheque
+                && $purchase->cheque->status === Cheque::STATUS_PENDING
+                && (int) $rows->first()->id === (int) $purchase->cheque->id) {
+                $cheque = round($purchase->outstandingChequeAmount() * $ratio, 2);
+            } else {
+                throw new \InvalidArgumentException('برای برگشت این فاکتور، وضعیت چک‌های متعدد یا واگذارشده باید بررسی شود.');
+            }
+        }
+
+        $bankRefund = 0.0;
+        if ($options['cheque_refund_paid']) {
+            if ($chequeCredit <= 0) {
+                throw new \InvalidArgumentException('این برگشت سهم چک وصول‌شده ندارد.');
+            }
+            $bankRefund = $chequeCredit;
+            $chequeCredit = 0.0;
         }
 
         return [
+            'cheque_bank_refunded' => $bankRefund,
             'loyalty' => $loyalty,
             'cash' => $cash,
             'card' => $card,
@@ -573,14 +637,15 @@ class PurchaseItemReturnService
             'wallet' => PriceTools::roundToman($cash + $card),
             'ar' => $ar,
             'cheque' => $cheque,
+            'cheque_credit' => $chequeCredit,
             'card_refund_destination' => $options['card_refund_destination'],
             'shop_account_id' => $options['shop_account_id'],
         ];
     }
 
     /**
-     * @param  array{card_refund_destination?: string, shop_account_id?: int|null}  $options
-     * @return array{card_refund_destination: string, shop_account_id: int|null}
+     * @param  array{card_refund_destination?: string, shop_account_id?: int|null, cheque_refund_paid?: bool}  $options
+     * @return array{card_refund_destination: string, shop_account_id: int|null, cheque_refund_paid: bool}
      */
     public static function normalizeRefundOptions(array $options): array
     {
@@ -602,6 +667,7 @@ class PurchaseItemReturnService
         }
 
         return [
+            'cheque_refund_paid' => (bool) ($options['cheque_refund_paid'] ?? false),
             'card_refund_destination' => $destination,
             'shop_account_id' => $destination === self::CARD_REFUND_SHOP_ACCOUNT ? $shopAccountId : null,
         ];

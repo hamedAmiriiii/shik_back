@@ -89,11 +89,23 @@ class AccountingLedger
             return 0.0;
         }
 
+        return self::accountMovement($atelierId, (int) $accountId);
+    }
+
+    public static function accountMovement(int $atelierId, int $accountId, ?string $posDay = null): float
+    {
         $row = DB::table('accounting_lines as l')
             ->join('accounting_vouchers as v', 'v.id', '=', 'l.voucher_id')
             ->where('v.atelier_id', $atelierId)
             ->whereIn('v.status', ['posted', 'reversed'])
             ->where('l.account_id', $accountId)
+            ->when($posDay !== null, function ($query) use ($posDay) {
+                $query->whereDate('v.date', $posDay)
+                    ->where(function ($source) {
+                        $source->whereNull('v.source_type')
+                            ->orWhere('v.source_type', '<>', AccountingVoucher::SOURCE_RECON_DEPOSIT);
+                    });
+            })
             ->selectRaw('COALESCE(SUM(l.debit), 0) as d, COALESCE(SUM(l.credit), 0) as c')
             ->first();
 

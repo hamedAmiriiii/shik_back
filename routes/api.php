@@ -520,6 +520,8 @@ Route::group(['middleware' => ['auth:sanctum']], function () {
 
     Route::get('daily-reconciliations', [\App\Http\Controllers\DailyShopReconciliationController::class, 'index']);
     Route::post('daily-reconciliations', [\App\Http\Controllers\DailyShopReconciliationController::class, 'store']);
+    Route::match(['get', 'post'], 'daily-reconciliations/{date}/balances', [\App\Http\Controllers\DailyShopReconciliationController::class, 'balances'])
+        ->where('date', '[0-9]{4}-[0-9]{2}-[0-9]{2}');
     Route::get('daily-reconciliations/{date}', [\App\Http\Controllers\DailyShopReconciliationController::class, 'show'])
         ->where('date', '[0-9]{4}-[0-9]{2}-[0-9]{2}');
 

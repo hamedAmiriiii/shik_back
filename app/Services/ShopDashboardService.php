@@ -115,7 +115,7 @@ class ShopDashboardService
             $returns = PurchaseItemReturn::query()
                 ->forAtelier($atelierId)
                 ->whereBetween('created_at', [$rangeStart, $rangeEnd])
-                ->get(['return_sale_total', 'cash_refunded', 'created_at']);
+                ->get();
 
             foreach ($returns as $returned) {
                 $key = self::tehranDateKeyFromModel($returned);
@@ -123,6 +123,7 @@ class ShopDashboardService
                     continue;
                 }
                 $buckets[$key]['total_returns'] += (float) $returned->return_sale_total;
+                $buckets[$key]['card_amount'] -= ShopSalesReportService::posRefund($returned);
                 $buckets[$key]['cash_amount'] -= (float) ($returned->cash_refunded ?? 0);
             }
         }
@@ -165,10 +166,6 @@ class ShopDashboardService
                 ->get(['id', 'purchase_id', 'card_amount', 'cash_amount', 'paid_at']);
         }
 
-        $nets = ShopSalesReportService::netDebtCollectionAmounts(
-            $paidDebts->pluck('id')->merge($debtPayments->pluck('purchase_id'))->all()
-        );
-
         foreach ($paidDebts as $debtPurchase) {
             $key = Carbon::parse($debtPurchase->getRawOriginal('debt_settled_at'))
                 ->setTimezone('Asia/Tehran')
@@ -177,8 +174,7 @@ class ShopDashboardService
                 continue;
             }
             $buckets[$key]['debts_collected'] = ($buckets[$key]['debts_collected'] ?? 0)
-                + ($nets['legacy'][(int) $debtPurchase->id]
-                    ?? round((float) $debtPurchase->debt_settled_card_amount + (float) $debtPurchase->debt_settled_cash_amount, 2));
+                + round((float) $debtPurchase->debt_settled_card_amount + (float) $debtPurchase->debt_settled_cash_amount, 2);
         }
 
         foreach ($debtPayments as $debtPayment) {
@@ -189,38 +185,18 @@ class ShopDashboardService
                 continue;
             }
             $buckets[$key]['debts_collected'] = ($buckets[$key]['debts_collected'] ?? 0)
-                + ($nets['payments'][(int) $debtPayment->id]
-                    ?? round((float) $debtPayment->card_amount + (float) $debtPayment->cash_amount, 2));
+                + round((float) $debtPayment->card_amount + (float) $debtPayment->cash_amount, 2);
         }
 
-        $clearedChequePurchases = Purchase::query()
-            ->forAtelier($atelierId)
-            ->where(function ($q) {
-                $q->where('payment_type', 'cheque')->orWhereNotNull('cheque_id');
-            })
-            ->whereHas('cheque', function ($q) use ($rangeStart, $rangeEnd) {
-                $q->where('status', \App\Models\Cheque::STATUS_CLEARED)
-                    ->whereNotNull('cleared_at')
-                    ->whereBetween('cleared_at', [$rangeStart, $rangeEnd]);
-            })
-            ->with(['purchasedProducts', 'cheque'])
-            ->get();
-
-        foreach ($clearedChequePurchases as $chequePurchase) {
-            $clearedAt = $chequePurchase->cheque->getRawOriginal('cleared_at')
-                ?? $chequePurchase->cheque->attributes['cleared_at'] ?? null;
-            if (! $clearedAt) {
-                continue;
+        if (Schema::hasTable('cheques')) {
+            $receipts = ShopSalesReportService::clearedReceipts($atelierId, $rangeStart, $rangeEnd)
+                ->get(['amount', 'cleared_at']);
+            foreach ($receipts as $receipt) {
+                $key = substr($receipt->getRawOriginal('cleared_at'), 0, 10);
+                if (isset($buckets[$key])) {
+                    $buckets[$key]['cheques_collected'] = ($buckets[$key]['cheques_collected'] ?? 0) + (float) $receipt->amount;
+                }
             }
-            $key = Carbon::parse($clearedAt)->setTimezone('Asia/Tehran')->format('Y-m-d');
-            if (! isset($buckets[$key])) {
-                continue;
-            }
-            $amount = $chequePurchase->payableAmount();
-            if ($amount <= 0) {
-                $amount = (float) $chequePurchase->total_amount;
-            }
-            $buckets[$key]['cheques_collected'] = ($buckets[$key]['cheques_collected'] ?? 0) + $amount;
         }
 
         $daily = [];

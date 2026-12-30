@@ -56,6 +56,8 @@ class AccountingReturnPoster
         $loyalty = round((float) ($settlement['loyalty'] ?? 0), 2);
         $cash = round((float) ($settlement['cash'] ?? 0), 2);
         $cardCredit = round((float) ($settlement['card_credit'] ?? 0), 2);
+        $bankRefund = round((float) ($settlement['cheque_bank_refunded'] ?? 0), 2);
+        $chequeCredit = round((float) ($settlement['cheque_credit'] ?? 0), 2);
         $cardAccount = round((float) ($settlement['card_account'] ?? 0), 2);
         $ar = round((float) ($settlement['ar'] ?? 0), 2);
         $cheque = round((float) ($settlement['cheque'] ?? 0), 2);
@@ -70,7 +72,7 @@ class AccountingReturnPoster
             }
         }
 
-        $credits = round($loyalty + $cash + $cardCredit + $cardAccount + $ar + $cheque + $pos, 2);
+        $credits = round($loyalty + $cash + $bankRefund + $chequeCredit + $cardCredit + $cardAccount + $ar + $cheque + $pos, 2);
         if ($sale >= 0.01 && $credits < 0.01) {
             $cash = $sale;
             $credits = $sale;
@@ -127,9 +129,18 @@ class AccountingReturnPoster
                 $lines,
                 AccountingLedger::mapped($atelierId, 'purchase_return.ar'),
                 0,
-                round($cardCredit + $ar, 2),
+                round($cardCredit + $chequeCredit + $ar, 2),
                 $ar >= 0.01 ? 'بستن طلب / اعتبار مشتری' : 'برگشت به اعتبار مشتری'
             );
+            if ($bankRefund >= 0.01) {
+                AccountingLedger::push(
+                    $lines,
+                    AccountingLedger::accountId($atelierId, ChartOfAccountsSeeder::CODE_REFUND_CLEARING),
+                    0,
+                    $bankRefund,
+                    'پرداخت سهم چک وصول‌شده به مشتری بدون تعیین حساب مبدأ'
+                );
+            }
             if ($cardAccount >= 0.01) {
                 $accountId = $shopAccountId > 0
                     ? AccountingLedger::shopCashAccountId($atelierId, $shopAccountId)
